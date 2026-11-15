@@ -29,6 +29,11 @@
 3. ✅ Mock-state vertical slice with tests: identical, reformatted, irrelevant mutation, relevant
    mutation, divergent independent histories, unknown deps, cross-task isolation
    (`tests/unit/test_mock_rollouts.py`, `test_state_tracker.py`, PR #1).
-4. A state key for SQL schema reads (`sqlite_master`); it is the largest remaining SQL miss
-   reason in the evaluation.
-5. Fork `tvcache-rust` and `tvclient` on GitHub and re-point the submodules (README).
+4. ✅ Terminal contract (`docs/interfaces.md`): call schema, `CommandResult`, restoration rules,
+   `check_terminal_sandbox`; `sql_schema` key defined for Kevin's `sqlite_master` work.
+5. ✅ Terminal mode in `RelevantStateExecutor` and a real-bash reference sandbox
+   (`src/fuzzytv/terminal/`), covering hits, misses, failed commands and replay.
+6. Integrate Kevin's Docker adapter (must pass `check_terminal_sandbox`) and Etienne's command
+   extensions; one terminal-bench task through all four modes.
+7. Replay and lookup overhead on real terminal runs.
+8. Fork `tvcache-rust` and `tvclient` on GitHub and re-point the submodules (README); upstream PR.

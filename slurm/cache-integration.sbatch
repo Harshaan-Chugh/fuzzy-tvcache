@@ -4,7 +4,7 @@
 #SBATCH -N 1
 #SBATCH -n 1
 #SBATCH -c 2
-#SBATCH -t 00:15:00
+#SBATCH -t 00:25:00
 #SBATCH -o /dev/null
 set -euo pipefail
 
@@ -13,7 +13,7 @@ OUT="${FUZZYTV_OUT:-$SCRATCH/fuzzy-tvcache}/integration/${SLURM_JOB_ID:-local}"
 mkdir -p "$OUT"
 exec > >(tee "$OUT/job.log") 2>&1
 
-module load python/3.13-26.8.1 rust/stable
+module load python/3.13-26.11.0 rust/stable
 cd "$REPO"
 source .venv/bin/activate
 

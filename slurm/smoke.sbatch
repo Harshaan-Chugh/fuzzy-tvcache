@@ -12,7 +12,7 @@ REPO="${SLURM_SUBMIT_DIR:-$(pwd)}"
 OUT="${FUZZYTV_OUT:-$SCRATCH/fuzzy-tvcache}/smoke/${SLURM_JOB_ID:-local}"
 mkdir -p "$OUT"
 
-module load python/3.13-26.8.1 rust/stable
+module load python/3.13-26.11.0 rust/stable
 cd "$REPO"
 source .venv/bin/activate
 

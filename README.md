@@ -108,7 +108,7 @@ source. We reference it via submodules and contribute changes back by PR.
 ## Setup on Perlmutter
 
 ```bash
-module load python/3.13-26.8.1      # system python3 is 3.6, too old
+module load python/3.13-26.11.0      # system python3 is 3.6, too old
 python -m venv .venv && source .venv/bin/activate
 pip install -e upstream/tvclient -e '.[dev]'
 pytest -q                           # smoke tests (login node is fine)

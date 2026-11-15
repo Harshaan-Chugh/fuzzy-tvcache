@@ -84,10 +84,32 @@ Implications for our design:
 4. `/hash` (`server.py:597`) is a stub that returns `"1111"`. It looks like a planned state-hash
    endpoint, which is relevant to state identity (`state-tracking.md`).
 
-Questions for Bhaskar:
+Fork and restore, read from `rlhf_server/fork/fork_pipeline.py` and `tmux-res/scripts/`
+(2026-11-15), against rule R5 of the terminal contract in `interfaces.md`:
+
+- A fork is `docker commit` of the rollout's containers plus a new compose project started from
+  the committed images. Only the filesystem survives; the tmux shell is a new process.
+- With `ENABLE_CACHING=1`, the server runs `scripts/exit.sh` in the pane before the commit, which
+  writes the shell's exported environment (`export -p`, so `PWD` too) into the image. After the
+  forked container starts it sources `scripts/startup.sh`, which re-applies that environment and
+  `cd`s to the saved `PWD` if the directory exists. **So the cwd and exported variables are
+  restored; unexported variables, functions, aliases and background processes are not.** Without
+  `ENABLE_CACHING=1`, nothing is restored and the shell starts in the image's default directory.
+- `exit.sh` and `startup.sh` are typed into the agent's pane, and the pre-fork pane log is
+  prepended to later `/get_pane_logs` output. Both are more reasons the adapter must delimit
+  each command's output itself (R2).
+- `/execute` rewrites a multi-line command by joining its non-empty lines with ` && `, so what
+  runs is not always what the agent wrote (heredocs break; `a\nb` stops after a failing `a`).
+  The fs canonicalizer already treats multi-line commands as unknown, so this can't cause a
+  fuzzy hit, but the adapter should send the text unmodified if it can.
+
+Assumption we proceed on: the Docker adapter runs the server with `ENABLE_CACHING=1` and
+`check_terminal_sandbox` confirms R5 on a real task image. Rule 4 in `state-tracking.md`
+("Terminal results") catches a restore that loses the cwd only when a later result reports it.
+
+Still open (not blocking):
 
 - Where is the `ToolCall`/`Sandbox` glue for terminal-bench and for SkyRL-SQL?
-- Is the cached value the full pane log, or only the current command's output?
 - What does a SQL tool call look like, and does any SQL workload include writes? The paper's
   SkyRL-SQL workload is read-only (§4.2).
 - Where do the containers run relative to Perlmutter GPU nodes? Docker is generally not available
@@ -160,6 +182,21 @@ An execution exception, cancellation, or upstream failure result disables
 fuzzy reuse. Replay never advances logical lineage a second time.
 
 Canonicalizers and context are injected; this layer does not infer workload
-schemas or cwd. Terminal reuse remains opt-in until call-local result
-semantics are established. Controlled tests supply explicit fixture analyses
-and use actual temporary files and SQLite databases.
+schemas. Controlled tests supply explicit fixture analyses and use actual
+temporary files and SQLite databases.
+
+### Terminal mode
+
+`command_results=True` enables terminal reuse for a sandbox that meets the
+terminal contract in `interfaces.md`: `execute` returns one command's output,
+exit status and resulting cwd as an encoded `CommandResult`. The executor then
+keeps the logical cwd from returned results, stores only successful results
+in the secondary index, and disables fuzzy reuse after a failed write
+(`state-tracking.md`, "Terminal results"). Without the flag, behavior is
+unchanged.
+
+`src/fuzzytv/terminal/` holds the reference environment (real bash in a
+bubblewrap mount namespace, snapshots as directory copies) and
+`check_terminal_sandbox`, the contract as a test any adapter can run. The
+Docker adapter for container-manager is separate work and must pass that
+check: its server currently returns the whole tmux pane.

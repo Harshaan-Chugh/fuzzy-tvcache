@@ -22,7 +22,7 @@ that touches cache lookup.
 
 ## Environment (Perlmutter)
 
-- `module load python/3.13-26.8.1`, then `source .venv/bin/activate`. System python is 3.6.
+- `module load python/3.13-26.11.0`, then `source .venv/bin/activate`. System python is 3.6.
 - Rust: `module load rust/stable`.
 - Login node: editing, git, unit tests, small builds only. Benchmarks, servers under load and RL
   go through `slurm/` on compute nodes.

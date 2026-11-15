@@ -10,6 +10,9 @@ State-key names (build them with the helpers below, never by hand):
   fs:file:<abs path>       contents and existence of a file
   fs:dir:<abs path>        set of entry names in a directory
   fs:cwd                   the shell's current working directory
+  sql:schema:<db>          the set of schema objects in a database and their
+                           definitions (what sqlite_master shows); every DDL
+                           statement writes it in addition to its table
 
 Rules for implementers:
   - analyze() is pure: no I/O, no sandbox access, never raises on bad input.
@@ -18,9 +21,16 @@ Rules for implementers:
     costs a cache hit.
   - The canonical form is used only for cache keys. It is never executed.
 
+Terminal workloads additionally share (see docs/interfaces.md, "Terminal
+contract"):
+  - bash_call(command): the tool-call dict a terminal ToolCall.to_dict() returns.
+  - CommandResult: what Sandbox.execute returns for one command, encoded as a
+    string with encode_result() because upstream cache values are strings.
+
 See docs/interfaces.md for worked examples.
 """
 
+import json
 from dataclasses import dataclass
 from typing import Any, Literal, Protocol
 
@@ -63,6 +73,74 @@ class Canonicalizer(Protocol):
     """Implemented by sql/ (Kevin) and fs/ (Etienne)."""
 
     def analyze(self, call: dict[str, Any], ctx: CallContext) -> CallAnalysis: ...
+
+
+SQL_TOOL = "sql"
+BASH_TOOL = "bash"
+
+
+def sql_call(query: str) -> dict[str, Any]:
+    return {"tool": SQL_TOOL, "query": query}
+
+
+def bash_call(command: str) -> dict[str, Any]:
+    return {"tool": BASH_TOOL, "command": command}
+
+
+FAILED_PREFIX = "Failed to execute"
+"""Upstream's marker for "the environment could not run this call" (timeout,
+dead shell, lost container). Upstream never caches such a value. It is not a
+CommandResult: a command that ran and exited non-zero is an ordinary result."""
+
+_RESULT_VERSION = 1
+
+
+@dataclass(frozen=True)
+class CommandResult:
+    """What one terminal command produced, and where it left the shell.
+
+    `output` and `exit_code` are the command's own observable result. `cwd` is
+    context for the *next* call; it depends on the rollout's history, so a
+    fuzzy hit never takes it from the cache.
+    """
+
+    output: str  # this command's stdout and stderr only: no prompt, echo or earlier output
+    exit_code: int
+    cwd: str | None  # absolute logical cwd ($PWD) after the command; None = unknown
+
+
+def encode_result(result: CommandResult) -> str:
+    """Deterministic string form: equal results give byte-identical values."""
+    return json.dumps(
+        {
+            "fuzzytv_result": _RESULT_VERSION,
+            "output": result.output,
+            "exit_code": result.exit_code,
+            "cwd": result.cwd,
+        },
+        sort_keys=True, separators=(",", ":"), ensure_ascii=True,
+    )
+
+
+def decode_result(value: str) -> CommandResult | None:
+    """Inverse of encode_result; None for anything else (never raises)."""
+    try:
+        data = json.loads(value)
+    except (TypeError, ValueError):
+        return None
+    if not isinstance(data, dict) or set(data) != {
+        "fuzzytv_result", "output", "exit_code", "cwd"
+    }:
+        return None
+    output, exit_code, cwd = data["output"], data["exit_code"], data["cwd"]
+    if (
+        data["fuzzytv_result"] != _RESULT_VERSION
+        or not isinstance(output, str)
+        or type(exit_code) is not int
+        or not (cwd is None or (isinstance(cwd, str) and cwd.startswith("/")))
+    ):
+        return None
+    return CommandResult(output, exit_code, cwd)
 
 
 CacheSource = Literal["exact", "fuzzy", "execute"]
@@ -121,6 +199,10 @@ CWD = "fs:cwd"
 
 def sql_table(database: str, table: str) -> str:
     return f"sql:table:{database}.{table}"
+
+
+def sql_schema(database: str) -> str:
+    return f"sql:schema:{database}"
 
 
 def fs_file(path: str) -> str:
