@@ -19,7 +19,7 @@ MODEL="${SKYRL_SQL_MODEL:-Qwen/Qwen2.5-Coder-7B-Instruct}"
 mkdir -p "$DIR/data" "$DIR/db" "$DIR/hf"
 export HF_HOME="$DIR/hf"
 
-module load python/3.13-26.8.1
+module load python/3.13-26.11.0
 cd "$REPO"
 # vLLM wheels lag new Python releases, so the environment uses a standalone
 # Python 3.12 fetched by uv (installed in user site; no admin rights needed).
