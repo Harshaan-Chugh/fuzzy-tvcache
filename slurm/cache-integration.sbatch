@@ -4,7 +4,7 @@
 #SBATCH -N 1
 #SBATCH -n 1
 #SBATCH -c 2
-#SBATCH -t 00:15:00
+#SBATCH -t 00:25:00
 #SBATCH -o /dev/null
 set -euo pipefail
 
