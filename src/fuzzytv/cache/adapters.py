@@ -10,7 +10,7 @@ from tvclient.sandbox import Sandbox
 from tvclient.tool_call import ToolCall
 
 from fuzzytv.cache.index import FuzzyIndex
-from fuzzytv.interfaces import CacheSource, CacheStats
+from fuzzytv.interfaces import FAILED_PREFIX, CacheSource, CacheStats
 
 SECONDARY_ERRORS = (OSError, EOFError, TimeoutError, TVCacheServerError, ValueError)
 
@@ -26,6 +26,8 @@ class LookupAdapter:
         self.stats = stats
         self.key: str | None = None
         self.source: CacheSource = "execute"
+        # Entries this executor cannot interpret are treated as secondary misses.
+        self.accept: Callable[[str], bool] = lambda value: True
 
     def __getattr__(self, name: str) -> Any:
         return getattr(self.exact, name)
@@ -41,7 +43,7 @@ class LookupAdapter:
             except SECONDARY_ERRORS:
                 self.stats.secondary_errors += 1
                 return found
-            if value is None:
+            if value is None or not self.accept(value):
                 return found
             await found.release()
             self.source = "fuzzy"
@@ -85,7 +87,7 @@ def observed_sandbox_class(
             except BaseException:
                 on_failure("sandbox execution raised or was cancelled")
                 raise
-            if value.startswith("Failed to execute"):
+            if value.startswith(FAILED_PREFIX):
                 on_failure("sandbox reported an execution failure")
             return value
 

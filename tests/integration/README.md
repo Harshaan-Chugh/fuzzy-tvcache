@@ -6,6 +6,9 @@ Author: Harshaan Chugh.
 server with controlled filesystem and SQLite sandboxes. Analyses are explicit
 fixtures; production canonicalizers and terminal backends are not exercised.
 
+`test_terminal_integration.py` runs terminal mode with real bash (the
+reference sandbox, which needs `bwrap`) and the production `FsCanonicalizer`.
+
 Tests cover relevant-state reuse, rejection after relevant or unknown writes,
 and snapshot resume after a fuzzy hit. Every logical result is compared with
 an independent sandbox executing the original trace without caching.

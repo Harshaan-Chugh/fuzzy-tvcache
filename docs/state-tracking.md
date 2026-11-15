@@ -123,9 +123,9 @@ filesystem read is justified only while they hold:
 Known limitation: the error from a failed `cat` names the path as typed. `cat ./x` and `cat x`
 share a canonical form, as `docs/interfaces.md` requires, and the canonicalizer can't see whether
 `x` exists. If `x` is missing, a reused value can therefore differ in its error text. The exit
-status and stdout still match. Closing this requires the cache layer to keep failed results out
-of the fuzzy index. `tests/unit/test_fs_properties.py` compares failed `cat` calls by exit status
-and stdout only, and compares every other read in full.
+status and stdout still match. In terminal mode the cache layer closes this by keeping non-zero
+results out of the fuzzy index (see "Terminal results"). `tests/unit/test_fs_properties.py`
+compares failed `cat` calls by exit status and stdout only, and compares every other read in full.
 
 Lineage equality is therefore not an unconditional proof of equal live contents.
 Different histories can also produce equal contents but different identities,
@@ -194,3 +194,50 @@ Production workload integration still requires verified call schemas,
 initial-state isolation, logical context, complete dependency analyses, and
 call-local outputs. Lineage assumptions remain necessary even when controlled
 integration tests pass.
+
+## Terminal results
+
+`RelevantStateExecutor(command_results=True, initial_cwd=...)` is the terminal mode. The sandbox
+must satisfy the terminal contract in `docs/interfaces.md` (R1–R6); `check_terminal_sandbox`
+tests it. Each rule below says what the executor does and why the resulting fuzzy hits are safe.
+
+1. **Call-local values.** The contract's R2 is assumption 6 above, so this mode implies
+   `call_local_results`. A sandbox value that is neither an encoded `CommandResult` nor an
+   upstream failure breaks the contract and disables fuzzy reuse for the rollout.
+2. **Logical cwd comes from results.** After every call the executor sets its cwd to the returned
+   `CommandResult.cwd`. This holds for exact hits too: the cached value of `cd sub` records where
+   an identical history left the shell. The cwd is therefore right when the live sandbox is
+   behind the rollout, and a failed `cd` (R4) cannot move it. No canonical string is interpreted.
+3. **A fuzzy hit does not move the cwd.** Only calls with no writes are eligible, and a cwd change
+   is a write to `fs:cwd`. Index entries are stored without a cwd, and a fuzzy hit returns the
+   stored output and exit status with the requesting rollout's own cwd. The storing rollout's cwd
+   would be wrong whenever the two rollouts read the same file from different directories.
+4. **Cross-check.** If a call that was not analyzed as writing `fs:cwd` (and has no unknown
+   writes) returns a different cwd, the analysis was wrong, and fuzzy reuse is disabled.
+5. **Unknown cwd means no fuzzy lookup.** With `initial_cwd=None`, a `None` cwd from the adapter,
+   or after a failure, the executor can't say where a hit would leave the shell, so it looks up
+   exact only until a result reports the cwd again.
+6. **Non-zero results are never stored.** Error text may spell paths as typed (the `cat`
+   limitation above), so a failed read is executed each time. A failed read with known
+   dependencies doesn't disable later reuse.
+7. **A failed known write disables fuzzy reuse.** Lineage records a write by its canonical text.
+   Whether `echo x > d/f` succeeds depends on whether `d` exists, which is not one of the write's
+   reported reads, so two rollouts could give `d/f` the same version while only one of them has
+   the file. Disabling is the conservative answer. The one exception is a call whose only write is
+   `fs:cwd`, that exits non-zero, and whose returned cwd equals the cwd before it: the result
+   shows that it changed nothing, so it is not observed as a write at all. Observing it would be
+   unsound for the same reason (a failed and a successful `cd d` share canonical text).
+8. **Timeouts and environment failures.** These arrive as upstream `"Failed to execute"` values
+   (R1). As before, they disable fuzzy reuse; they also make the cwd unknown.
+
+A snapshot must restore the cwd along with the files (R5): upstream resumes from a snapshot and
+runs the remaining calls there, and their results feed rule 2. A wrong restored cwd would also be
+wrong in `exact` mode; the fuzzy layer adds no way to detect it other than rule 4.
+
+Not covered: shell variables, functions, aliases and `$?` carried between calls. The
+canonicalizer analyzes commands that set or expand them as unknown, which disables fuzzy reuse
+before such state can matter.
+
+Tests: `tests/unit/test_terminal_executor.py` runs these cases with real bash and
+`FsCanonicalizer`, comparing every value with an uncached reference sandbox.
+`tests/integration/test_terminal_integration.py` does the same against a real server.
