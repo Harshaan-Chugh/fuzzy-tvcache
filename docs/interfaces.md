@@ -38,6 +38,7 @@ Build these with the helpers `sql_table`, `fs_file`, `fs_dir` and `CWD`, never b
 | `fs:file:<abs path>` | Contents and existence of a file. |
 | `fs:dir:<abs path>` | Set of entry names in a directory. Creating or deleting a file writes its parent directory. |
 | `fs:cwd` | The shell's current directory. `cd` writes it. |
+| `sql:schema:<db>` | The set of schema objects in a database and their definitions, i.e. what `sqlite_master` shows. Every DDL statement writes it, in addition to its `sql:table` key. Build it with `sql_schema(db)`. |
 
 ## Decisions (2026-10-31)
 
@@ -78,22 +79,68 @@ equivalent when output includes headers (see `docs/evaluation.md`).
 | `cat *.txt` | — | — | — | `unknown("glob")` |
 | `python run.py` | — | — | — | `unknown("unsupported command: python")` |
 
+## Terminal contract (2026-11-15)
+
+This is what a terminal environment adapter (Kevin's Docker adapter, or the reference
+`fuzzytv.terminal.bash_sandbox_class`) must provide before fuzzy reuse may be turned on for it
+with `RelevantStateExecutor(command_results=True, initial_cwd=...)`. The adapter is an ordinary
+upstream `tvclient.sandbox.Sandbox` plus a `ToolCall`; no new base classes.
+
+**Call.** `ToolCall.to_dict()` returns `bash_call(command)`, i.e.
+`{"tool": "bash", "command": "<text as the agent wrote it>"}`. One call is one command string,
+which may span several lines.
+
+**Result.** `Sandbox.execute` returns `encode_result(CommandResult(output, exit_code, cwd))`.
+Upstream cache values are strings, so the result travels as a versioned JSON string;
+`decode_result` reverses it. The glue that shows the observation to the model decodes it.
+
+| Rule | Requirement |
+|---|---|
+| R1 | Every executed command returns an encoded `CommandResult`. If the environment could not run the command or could not capture its result (timeout, dead shell, lost container), return a string starting with `FAILED_PREFIX` (`"Failed to execute"`) instead. Upstream never caches those, and we stop fuzzy reuse for the rollout. A command that ran and exited non-zero is an ordinary result, not a failure. |
+| R2 | `output` is this command's stdout and stderr and nothing else: no prompt, no echo of the command, no output of earlier commands, no capture markers. A missing trailing newline is preserved. |
+| R3 | `exit_code` is the command's exit status. The session survives a failing command or a syntax error. |
+| R4 | `cwd` is the shell's logical working directory (`$PWD`) after the command, absolute, or `None` if it could not be read. It persists between calls. A failed `cd` leaves it unchanged. |
+| R5 | `fork()` returns an immutable snapshot. `start()` on a snapshot handle gives a new sandbox with the snapshot's files **and its cwd**; later changes to either sandbox don't affect the other. Shell variables, functions and background processes need not survive a restore. |
+| R6 | Equal state and equal command give byte-identical values: fixed locale, fixed terminal width, no timestamps or durations added by the adapter. |
+
+`fuzzytv.terminal.check_terminal_sandbox(sandbox_class, make_call, task_name=..., workdir=...)`
+runs these rules against any adapter and names the rule that fails. Run it against a real task
+image before enabling fuzzy reuse.
+
+What the executor does with the result (justified in `state-tracking.md`, "Terminal results"):
+it keeps the rollout's logical cwd from each returned `cwd`, including results served from the
+cache, and passes it to canonicalizers as `CallContext.cwd`. The adapter is never asked for the
+cwd separately, because after a cache hit the live sandbox is behind the rollout.
+
+A reference implementation of R1–R6 over real bash is `src/fuzzytv/terminal/sandbox.py`. It runs
+each command as `eval "$command"` in a fresh shell and reads the status and `$PWD` from a side
+file, so nothing has to be parsed out of the output. An adapter that types into a persistent tmux
+shell has to delimit output itself. Build delimiters with `printf` from separate pieces (e.g.
+`printf '%s_%s\n' FTV_END "$nonce"`) so the echoed command line doesn't contain the delimiter.
+
 ## Requirements from upstream (see `architecture.md`)
 
-- The workload's `to_dict()` schema is unconfirmed (ask Bhaskar), so `call` is a plain dict for now.
+- The dict schema is `sql_call(query)` / `bash_call(command)` from `interfaces.py`, dispatched on
+  `tool`. The upstream glue's own `to_dict()` is still unconfirmed (ask Bhaskar); an adapter maps
+  it to this schema.
 - In the terminal workload the shell session persists, so `cd` mutates cwd.
 - Terminal calls are likely raw bash strings, possibly multi-line scripts joined with `&&`.
   Anything other than a simple supported command must analyze to "unknown".
 - Precondition for any fuzzy hit: the cached value must be the call's own output, not
-  accumulated terminal/pane history. This is unverified for the terminal workload.
+  accumulated terminal/pane history. The terminal contract above (R2) states this; the real
+  container backend doesn't satisfy it yet.
 
 ## Open questions
 
-- Who dispatches a call to the SQL or fs canonicalizer? This depends on the `to_dict()` schema.
-  Proposal used by the eval harness and acceptance tests (`fuzzytv/eval/calls.py`):
-  `{"tool": "sql", "query": ...}` and `{"tool": "bash", "command": ...}`, dispatched on `tool`
+- Who dispatches a call to the SQL or fs canonicalizer? Decided: dispatch on `tool`, using the
+  `sql_call` / `bash_call` schema now in `interfaces.py`
   (`fuzzytv.eval.canonicalizers.RealCanonicalizer`).
-- How does the state tracker learn the new cwd after `cd`? Probably from `canonical`, or we add a
-  field later.
+- How does the cache layer learn the new cwd after `cd`? Decided: from `CommandResult.cwd`, never
+  from the canonical string (see the terminal contract).
+- `$VAR` expansion needs the shell's environment. `CallContext` has no `env` field: it would
+  make every adapter report the environment after each command. Commands with expansions stay
+  unknown until traces show this is worth the cost.
+- `sql:schema:<db>` is defined but no canonicalizer emits it yet (Kevin). Once `sqlite_master`
+  reads use it, every DDL statement must write it, and the policy version must change.
 - Does Rohan's harness consume the same analysis objects to explain false hits? Yes: per-call
   records carry the executor's decision reason, and each trace stores the oracle analysis.
