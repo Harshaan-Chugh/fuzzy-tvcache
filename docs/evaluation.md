@@ -222,8 +222,13 @@ Findings:
    hits across both workloads and both hint settings (pooled 95% upper bound 0.6%).
 2. **They reach about 90% of the oracle's fuzzy hits.** SQL: 184 of 207 (hints off). fs: 186 of
    205. The remaining SQL gap is `sqlite_master` queries (27 misses), which read every table's
-   schema and have no state key yet. The fs gap is shell control operators and brace expansion
-   (`a && b`, `{a,b}`), which the fs canonicalizer rejects by design.
+   schema and have no state key yet. The fs canonicalizer marks exactly the same 447 `fs-small` calls
+   eligible as the oracle. Its gap has two causes. (a) The generator writes config JSON unquoted
+   (`echo {"debug":true,"level":5} > …`), which real bash brace-expands, so the canonicalizer
+   rejects it and fuzzy lookup stops in 19 of 48 rollouts. Quoting the JSON raises
+   `relevant_state:real` from 26.4% to 27.1% (hints off). (b) `ls` keeps the operand as typed
+   unless it is known to be a directory (`ls ./x` prints `./x` for a file), splitting 2 of 9
+   oracle canonical forms. `a && b` is not a cause: the oracle also treats chains as unknown.
 3. **The `-loose` variant of the real canonicalizers is as unsafe as the oracle's.** It drops
    read dependencies and gets 18–24% false hits, so read-dependency tracking, not
    canonicalization, is what makes fuzzy reuse correct.
@@ -248,6 +253,13 @@ Most SQL the benchmark uses is in the supported subset. Terminal solutions are m
 scripting, which falls back to exact, so fuzzy gains on terminal-bench will come from the agent's
 exploratory reads (`cat`, `ls`), not from its writes. Supporting `mkdir`, `$VAR` with a known
 environment, and `&&` sequences of supported commands are the largest next steps for fs coverage.
+
+`mkdir` and `&&` chains (2026-12-01), measured on the current terminal-bench snapshot (176
+easy+medium tasks with `solution.sh`, 2587 lines; the table above used 146): known writes rose
+from 1.1% to 2.7% of lines and fallback to exact fell from 84.0% to 82.3%. Eligible reads stayed
+at 14.5%. Most `&&` chains in reference solutions also contain `$VAR`, globs or unsupported
+commands (`apt-get`, `curl`, `sed`), so they stay unknown; `$VAR` (396 lines) is the largest
+remaining cause and needs an environment in `CallContext` (open question in `interfaces.md`).
 
 Open evaluation work:
 - collect SkyRL-SQL rollouts on Perlmutter GPUs, and terminal-bench rollouts on a Docker host;

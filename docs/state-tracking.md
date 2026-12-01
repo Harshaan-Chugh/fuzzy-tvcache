@@ -115,7 +115,7 @@ filesystem read is justified only while they hold:
   see, so writing through one would leave the other name's key unchanged.
 - `CallContext.cwd` is the shell's logical cwd and `CDPATH` is unset. A failed `cd` must not
   change the cwd the context provider reports.
-- `cat`, `ls`, `echo` and `cd` are not aliased or redefined. `ls` formatting and sort order are
+- `cat`, `ls`, `echo`, `cd` and `mkdir` are not aliased or redefined. `ls` formatting and sort order are
   fixed for the session, so terminal width and locale must match across rollouts.
 - Metadata changes go only through commands analyzed as unknown, so permission and ownership
   stay fixed while fuzzy matching is enabled. No background process writes to the tree.
@@ -221,9 +221,10 @@ tests it. Each rule below says what the executor does and why the resulting fuzz
    limitation above), so a failed read is executed each time. A failed read with known
    dependencies doesn't disable later reuse.
 7. **A failed known write disables fuzzy reuse.** Lineage records a write by its canonical text.
-   Whether `echo x > d/f` succeeds depends on whether `d` exists, which is not one of the write's
-   reported reads, so two rollouts could give `d/f` the same version while only one of them has
-   the file. Disabling is the conservative answer. The one exception is a call whose only write is
+   Whether `echo x > d/f` succeeds depends on whether `d` exists. Since `mkdir` support, the fs
+   canonicalizer reports that as a read (`fs:file:d`), but a write can still fail for reasons no
+   key tracks (permissions, a full disk), so two rollouts could give `d/f` the same version while
+   only one of them has the file. Disabling is the conservative answer. The one exception is a call whose only write is
    `fs:cwd`, that exits non-zero, and whose returned cwd equals the cwd before it: the result
    shows that it changed nothing, so it is not observed as a write at all. Observing it would be
    unsound for the same reason (a failed and a successful `cd d` share canonical text).

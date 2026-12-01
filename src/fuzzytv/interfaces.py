@@ -7,7 +7,7 @@ history to decide whether a cached result can be reused.
 
 State-key names (build them with the helpers below, never by hand):
   sql:table:<db>.<table>   rows AND schema of a table (DDL counts as a write)
-  fs:file:<abs path>       contents and existence of a file
+  fs:file:<abs path>       contents and existence of a file (or anything else) at that path
   fs:dir:<abs path>        set of entry names in a directory
   fs:cwd                   the shell's current working directory
   sql:schema:<db>          the set of schema objects in a database and their
