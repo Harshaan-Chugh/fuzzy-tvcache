@@ -120,7 +120,8 @@ def _pragma(stmt: exp.Pragma, ctx: CallContext) -> CallAnalysis:
     name, schema = node.this, None
     if isinstance(name, exp.Dot):
         name, schema = name.expression, name.this
-    if not isinstance(name, exp.Var) or name.name.lower() not in TABLE_PRAGMAS:
+    # SQLGlot >= 30 parses the pragma name as an Identifier, older versions as a Var.
+    if not isinstance(name, (exp.Var, exp.Identifier)) or name.name.lower() not in TABLE_PRAGMAS:
         return unknown("unsupported statement: pragma")
     column = node.expression
     if column.table or not isinstance(column.this, exp.Identifier):
