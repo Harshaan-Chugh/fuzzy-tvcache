@@ -38,7 +38,7 @@ Build these with the helpers `sql_table`, `fs_file`, `fs_dir` and `CWD`, never b
 | `fs:file:<abs path>` | Contents and existence of a file, and whether anything exists at that path: `mkdir` writes it, `echo >` and `mkdir` read it for the parent. |
 | `fs:dir:<abs path>` | Set of entry names in a directory. Creating or deleting a file writes its parent directory. |
 | `fs:cwd` | The shell's current directory. `cd` writes it. |
-| `sql:schema:<db>` | The set of schema objects in a database and their definitions, i.e. what `sqlite_master` shows. Every DDL statement writes it, in addition to its `sql:table` key. Build it with `sql_schema(db)`. |
+| `sql:schema:<db>` | The set of schema objects in a database and their definitions, i.e. what `sqlite_master` shows. Every DDL statement writes it, in addition to its `sql:table` key. Supported `sqlite_master` reads (columns `type`, `name`, `tbl_name`, `sql`) read it. Build it with `sql_schema(db)`. |
 
 ## Decisions (2026-10-31)
 
@@ -66,7 +66,9 @@ equivalent when output includes headers (see `docs/evaluation.md`).
 | `UPDATE employees SET salary=1 WHERE id=1` | normalized | `sql:table:main.employees` | `sql:table:main.employees` | — |
 | `SELECT * FROM a JOIN b ON …` | normalized | `…main.a`, `…main.b` | — | eligible |
 | `SELECT NOW()` | — | — | — | `reads_unknown`, `"volatile"` |
-| `ALTER TABLE users ADD c INT` | normalized | — | `sql:table:main.users` | — |
+| `ALTER TABLE users ADD c INT` | original text | — | `sql:table:main.users`, `sql:schema:main` | — |
+| `SELECT name FROM sqlite_master WHERE type='table'` | normalized | `sql:schema:main` | — | eligible |
+| `SELECT * FROM sqlite_master` | — | — | — | `reads_unknown` (`rootpage` depends on data pages) |
 | unparseable SQL | `None` | — | — | `unknown("sql parse failed")` |
 | `cat ./data/f.txt` | `cat /app/data/f.txt` | `fs:file:/app/data/f.txt` | — | eligible |
 | `cat a.txt b.txt` | `cat /app/a.txt /app/b.txt` | both files | — | eligible |
@@ -143,7 +145,9 @@ shell has to delimit output itself. Build delimiters with `printf` from separate
 - `$VAR` expansion needs the shell's environment. `CallContext` has no `env` field: it would
   make every adapter report the environment after each command. Commands with expansions stay
   unknown until traces show this is worth the cost.
-- `sql:schema:<db>` is defined but no canonicalizer emits it yet (Kevin). Once `sqlite_master`
-  reads use it, every DDL statement must write it, and the policy version must change.
+- `sql:schema:<db>`: decided (2026-12-01). `SqlCanonicalizer` emits it for supported
+  `sqlite_master` reads and every DDL write (justified in `state-tracking.md`, "SQL schema
+  catalog"). Callers that persist secondary entries across this change must bump their
+  `CacheScope.policy_version`.
 - Does Rohan's harness consume the same analysis objects to explain false hits? Yes: per-call
   records carry the executor's decision reason, and each trace stores the oracle analysis.

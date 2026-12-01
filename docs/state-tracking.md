@@ -120,6 +120,22 @@ filesystem read is justified only while they hold:
 - Metadata changes go only through commands analyzed as unknown, so permission and ownership
   stay fixed while fuzzy matching is enabled. No background process writes to the tree.
 
+### SQL schema catalog
+
+A supported `sqlite_master` read (see `docs/taxonomy.md`) reads only `sql:schema:<db>`, and every
+supported DDL statement writes it. A fuzzy hit on such a read is justified because:
+
+- The columns `type`, `name`, `tbl_name` and `sql` change only through DDL. DML never changes
+  them; `sqlite_sequence` is created by the `CREATE TABLE … AUTOINCREMENT` itself, not by a
+  later insert. Unsupported DDL (views, triggers, `DROP INDEX`, `VACUUM`, temp tables) is
+  `unknown`, which disables fuzzy reuse.
+- The schema after a DDL statement is a function of the schema before it, its text, and (for
+  `CREATE TABLE … AS`) the reported source tables. DDL canonical forms are the original text, so
+  two statements that store different names or `sql` text never share a lineage.
+- `rootpage` is excluded: it depends on page allocation, which inserts into other tables change
+  (`test_schema_reads_have_no_false_hits_against_sqlite` shows a 3 vs 10 difference).
+- Row order without `ORDER BY` follows `sqlite_master`'s rowids, which only DDL assigns.
+
 Known limitation: the error from a failed `cat` names the path as typed. `cat ./x` and `cat x`
 share a canonical form, as `docs/interfaces.md` requires, and the canonicalizer can't see whether
 `x` exists. If `x` is missing, a reused value can therefore differ in its error text. The exit

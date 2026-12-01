@@ -4,8 +4,9 @@
 |---|---|---|---|
 | SQL read | `SELECT` on known tables | Yes, if parse succeeds | Depends on the referenced tables and views (and their underlying tables), plus the schema. |
 | SQL write | `INSERT/UPDATE/DELETE` on known tables | No (execute) | Advances state of the written tables. Reads in `WHERE`/subqueries count too. |
-| SQL DDL | `CREATE/ALTER/DROP` | No | Schema change. Treat as a write to the schema, possibly global. |
+| SQL DDL | `CREATE/ALTER/DROP` | No | Writes its table and `sql:schema:<db>`. |
 | SQL schema read | `PRAGMA table_info(t)` | Yes | Reads `t` (its schema changes only through DDL on `t`). |
+| SQL catalog read | `SELECT name FROM sqlite_master WHERE type='table'` | Yes | Reads `sql:schema:<db>`. Only columns `type`, `name`, `tbl_name`, `sql`. |
 | SQL txn/session | `BEGIN`, other `PRAGMA`s, `ATTACH`, `SET` | No | Unknown. Forces fallback. |
 | FS read | `cat <files>`, `ls [path]` | Yes, without flags | Depends on cwd-resolved paths. `ls` depends on the directory entry set, and `-l` adds metadata. |
 | FS write | `echo > f`, `echo >> f`, `mkdir [-p] d` | No (execute) | Known writes. `rm`, `mv`, `touch` are currently unknown (see below). |
@@ -24,8 +25,9 @@ Initial supported set: SQL `SELECT` (single statement, no functions with side ef
   (`_t0`, `_t1`, …) only when no alias is shadowed or reused.
 - SQLGlot *rewrites* some constructs instead of reformatting them. Examples: `CAST(x AS BOOLEAN)`
   becomes `INTEGER`, `CAST(x AS DATE)` becomes `DATE(x)`, `INT` becomes `INTEGER PRIMARY KEY`,
-  and `GREATEST` becomes `MAX`. Statements containing types, `GREATEST`/`LEAST`, or
-  `CREATE TABLE … AS` (whose column names come from expression text) keep their original text.
+  and `GREATEST` becomes `MAX`. Statements containing types or `GREATEST`/`LEAST` keep their
+  original text. So does every DDL statement, because `sqlite_master` stores object names and
+  statement text as typed (`create table Users(a)` is not `CREATE TABLE users (a)` there).
 - Not normalized, since these can change output or row order: column names and aliases,
   literals, predicate order, `ORDER BY`, and `main.` qualifiers (`CREATE INDEX … ON main.t`
   is an error in SQLite).
@@ -42,8 +44,13 @@ Initial supported set: SQL `SELECT` (single statement, no functions with side ef
   every other `PRAGMA` is unknown. Tables qualified with any database other than the default (`main`) are unknown too.
 - `CREATE INDEX` writes its table because an index can change unordered row order. Inside a
   `WITH` clause, names count as real tables, because Postgres resolves a CTE's own name there.
+- Every supported DDL statement also writes `sql:schema:<db>`. Queries over `sqlite_master` or
+  `sqlite_schema` alone read `sql:schema:<db>` if they use only the columns `type`, `name`,
+  `tbl_name` and `sql` (plus `count(*)`). `*` and `rootpage` are unknown: a new table's root page
+  depends on how many data pages earlier inserts allocated. Joins with other tables,
+  `sqlite_temp_master` and `sqlite_sequence` are unknown too.
 - Volatile calls (`NOW()`, `RANDOM()`, `CURRENT_*`, `'now'`, zero-argument `date()` etc.) and
-  reads of system catalogs or an unknown database set `reads_unknown`.
+  other system-catalog reads or reads of an unknown database set `reads_unknown`.
 - Assumptions: the initial database has no views, triggers or cascading foreign keys. The tool
   output doesn't echo query text in error messages (headers are handled above). Stored values
   passed to date functions are never `'now'`.
