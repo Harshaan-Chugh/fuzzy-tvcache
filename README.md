@@ -25,7 +25,7 @@ Poster, report and team guide: [midpoint/](midpoint/). See [docs/state-tracking.
 | Who | Area | Code |
 |---|---|---|
 | Harshaan Chugh | Shared interfaces, state tracking, cache integration | `src/fuzzytv/interfaces.py`, `src/fuzzytv/state/` |
-| Kevin Rodriguez | SQL canonicalization (SQLGlot) | `src/fuzzytv/sql/` |
+| Kevin Rodriguez | SQL canonicalization (SQLGlot), Docker terminal adapter | `src/fuzzytv/sql/`, `src/fuzzytv/terminal/docker.py`, `tbench.py` |
 | Etienne Sasenarine | Filesystem canonicalization (`cat`, `ls`) | `src/fuzzytv/fs/` |
 | Rohan Shankar | Baselines, validation, evaluation | `src/fuzzytv/eval/`, `eval/`, `tests/integration/` |
 

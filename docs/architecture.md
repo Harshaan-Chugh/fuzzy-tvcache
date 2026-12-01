@@ -198,5 +198,6 @@ unchanged.
 `src/fuzzytv/terminal/` holds the reference environment (real bash in a
 bubblewrap mount namespace, snapshots as directory copies) and
 `check_terminal_sandbox`, the contract as a test any adapter can run. The
-Docker adapter for container-manager is separate work and must pass that
-check: its server currently returns the whole tmux pane.
+Docker adapter (`fuzzytv.terminal.docker_sandbox_class`, `docs/terminal-bench.md`) runs
+terminal-bench task images directly with `docker exec` instead of container-manager's tmux
+server, whose output is the whole pane; it passes that check in task images.

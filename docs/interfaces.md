@@ -86,7 +86,8 @@ equivalent when output includes headers (see `docs/evaluation.md`).
 
 ## Terminal contract (2026-11-15)
 
-This is what a terminal environment adapter (Kevin's Docker adapter, or the reference
+This is what a terminal environment adapter (the Docker adapter
+`fuzzytv.terminal.docker_sandbox_class`, see `docs/terminal-bench.md`, or the reference
 `fuzzytv.terminal.bash_sandbox_class`) must provide before fuzzy reuse may be turned on for it
 with `RelevantStateExecutor(command_results=True, initial_cwd=...)`. The adapter is an ordinary
 upstream `tvclient.sandbox.Sandbox` plus a `ToolCall`; no new base classes.
