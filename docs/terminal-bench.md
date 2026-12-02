@@ -82,3 +82,46 @@ includes the image build.
 These 11 tasks are the selected set for rollout collection. Task images are large (Python/ML
 base images); use a host with plenty of disk and remove the `fuzzytv-tb-*` images between
 batches.
+
+## Collecting agent rollouts
+
+`python -m fuzzytv.terminal.rollouts` records agent rollouts on these tasks as harness traces
+for the eval, in the same way `fuzzytv.eval.skyrl_sql` does for SQL. The agent is a minimal loop
+over any OpenAI-compatible endpoint (e.g. `vllm serve`):
+
+- The model gets the task instruction and answers each turn with one ```` ```bash ```` block, or
+  `TASK_COMPLETE` when it's done.
+- The command runs in the Docker sandbox. The model sees the exit code, the cwd and the output,
+  cut to 4000 characters.
+- The prompt keeps the system message, the task and the 12 most recent turns.
+- An episode ends on `TASK_COMPLETE`, after 30 turns, or on a model error. The task's tests then
+  give the reward (1 = pass).
+
+Defaults follow the SkyRL-SQL collection: 5 samples per task, temperature 0.6, top-p 0.95.
+Terminal-bench's Terminus-2 agent types keystrokes into tmux, so it can't use this sandbox. This
+loop is the closest equivalent that does.
+
+```bash
+vllm serve Qwen/Qwen2.5-Coder-7B-Instruct --port 8000 --max-model-len 32768 &
+python -m fuzzytv.terminal.rollouts $SCRATCH/cm/tasks_easy_network_skip/{hello-world,...} \
+    --base-url http://localhost:8000/v1 --model Qwen/Qwen2.5-Coder-7B-Instruct \
+    --samples 5 --passes 1 --concurrency 4 --out $OUT/tbench-qwen7b.json
+```
+
+It produces two files:
+
+- `tbench-qwen7b.json` is a `Workload` of kind `terminal-bench`. It has one task per
+  terminal-bench task, with `initial_state` = task, image and workdir. Each rollout is a list of
+  bash `Step`s (`oracle` is null), and each step records the cwd the command ran in.
+- `tbench-qwen7b.json.rollouts.jsonl` holds every trajectory's messages, commands, stop reason,
+  reward and wall time.
+
+The progress log prints one JSON line per finished rollout.
+
+To replay these traces, the eval needs a `terminal-bench` entry in
+`fuzzytv.eval.sandboxes` that builds `docker_sandbox_class(initial_state["image"])`. That is
+Rohan's module.
+
+Tests: `tests/unit/test_tbench_rollouts.py` uses a scripted model and a fake sandbox. An end-to-end
+check against Docker with a stub endpoint on `hello-world` (2 samples) recorded 3 commands per
+rollout, and both rollouts passed the task's tests.

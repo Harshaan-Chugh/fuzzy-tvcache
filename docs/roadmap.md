@@ -46,4 +46,5 @@
    `state-tracking.md`).
 3. ✅ Docker terminal adapter passing `check_terminal_sandbox` (`fuzzytv.terminal.docker`).
 4. ✅ terminal-bench task selection, verified without caching (`docs/terminal-bench.md`).
-5. Agent rollout traces for Rohan: needs a model endpoint (Terminus-2) on a Linux Docker host.
+5. Agent rollout traces for Rohan: collector done (`fuzzytv.terminal.rollouts`, tested with a stub
+   model). Run it with a vLLM endpoint on a Linux Docker host (`docs/terminal-bench.md`).
