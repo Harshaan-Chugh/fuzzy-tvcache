@@ -222,13 +222,15 @@ Findings:
    hits across both workloads and both hint settings (pooled 95% upper bound 0.6%).
 2. **They reach about 90% of the oracle's fuzzy hits.** SQL: 184 of 207 (hints off). fs: 186 of
    205. The remaining SQL gap is `sqlite_master` queries (27 misses), which read every table's
-   schema and have no state key yet. The fs canonicalizer marks exactly the same 447 `fs-small` calls
-   eligible as the oracle. Its gap has two causes. (a) The generator writes config JSON unquoted
+   schema and have no state key yet. The fs canonicalizer (as of the midpoint) marks exactly the
+   same 447 `fs-small` calls eligible as the oracle. Its gap has two causes. (a) The generator writes config JSON unquoted
    (`echo {"debug":true,"level":5} > …`), which real bash brace-expands, so the canonicalizer
    rejects it and fuzzy lookup stops in 19 of 48 rollouts. Quoting the JSON raises
    `relevant_state:real` from 26.4% to 27.1% (hints off). (b) `ls` keeps the operand as typed
    unless it is known to be a directory (`ls ./x` prints `./x` for a file), splitting 2 of 9
    oracle canonical forms. `a && b` is not a cause: the oracle also treats chains as unknown.
+   Since `&&` support the fs canonicalizer exceeds the oracle (see "fs canonicalizer with `mkdir`
+   and `&&`" below).
 3. **The `-loose` variant of the real canonicalizers is as unsafe as the oracle's.** It drops
    read dependencies and gets 18–24% false hits, so read-dependency tracking, not
    canonicalization, is what makes fuzzy reuse correct.
@@ -260,6 +262,35 @@ from 1.1% to 2.7% of lines and fallback to exact fell from 84.0% to 82.3%. Eligi
 at 14.5%. Most `&&` chains in reference solutions also contain `$VAR`, globs or unsupported
 commands (`apt-get`, `curl`, `sed`), so they stay unknown; `$VAR` (396 lines) is the largest
 remaining cause and needs an environment in `CallContext` (open question in `interfaces.md`).
+
+### fs canonicalizer with `mkdir` and `&&` (2026-12-01)
+
+Memory backend, adaptive snapshots, every rollout validated (Perlmutter debug job 62436918,
+commit `baf15a1`). The server integration job for the same commit (62379608) passed all
+integration tests, including memory/server parity for `canonical:real` and `relevant_state:real`
+on fs and the terminal-mode test with `FsCanonicalizer`, so these counts carry over to the real
+server; its server-backend eval run hit the one-hour limit and is not reported. `fs-large` is
+`generate --kind fs --seed 1 --tasks 20 --rollouts 16`; the `-quoted` traces single-quote the
+generator's JSON `echo` text, which real bash would otherwise brace-expand.
+
+| trace | hints | exact | `relevant_state:oracle` | **`relevant_state:real`** | false / validated (real) | executions: exact → real |
+|---|---|---|---|---|---|---|
+| fs-small | off | 2.2% | 28.7% | **34.2%** | 0 / 246 | 770 → 760 |
+| fs-small | on | 11.0% | 31.2% | **36.6%** | 0 / 222 | 699 → 503 |
+| fs-small-quoted | off | 2.2% | 28.7% | **35.7%** | 0 / 258 | 770 → 760 |
+| fs-small-quoted | on | 11.0% | 31.2% | **38.2%** | 0 / 234 | 699 → 491 |
+| fs-large | off | 4.5% | 37.9% | **39.3%** | 0 / 1670 | 4792 → 4648 |
+| fs-large | on | 17.1% | 41.4% | **42.8%** | 0 / 1596 | 4099 → 2858 |
+| fs-large-quoted | off | 4.5% | 37.9% | **41.9%** | 0 / 1797 | 4792 → 4622 |
+| fs-large-quoted | on | 17.1% | 41.4% | **45.3%** | 0 / 1720 | 4099 → 2736 |
+
+0 false hits in every cell; the largest single cell (0 / 1797) bounds the false-hit rate below
+0.21% (95% Wilson). The real canonicalizer now gets more fuzzy hits than the oracle because the
+oracle predates `&&` support: it treats `cd src && ls` as unknown and stops fuzzy lookup for the
+rest of the rollout, while the canonicalizer analyzes it as a write to `fs:cwd`. Both still mark
+the same 447 `fs-small` calls eligible; the difference is how many rollouts keep fuzzy lookup.
+The oracle is therefore no longer an upper bound for fs. Unquoted JSON still stops fuzzy lookup
+in 27 of 48 `fs-small` rollouts (up from 19, because the earlier `&&` no longer stops it first).
 
 Open evaluation work:
 - collect SkyRL-SQL rollouts on Perlmutter GPUs, and terminal-bench rollouts on a Docker host;
