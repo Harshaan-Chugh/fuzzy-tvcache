@@ -17,6 +17,7 @@ import asyncio
 import json
 import re
 import sys
+import textwrap
 import time
 from pathlib import Path
 from typing import Any
@@ -42,6 +43,37 @@ def task_timeout(task_dir: Path, field: str, default: float) -> float:
     return float(found.group(1)) if found else default
 
 
+def task_instruction(task_dir: Path) -> str:
+    """The `instruction: |-` block of task.yaml (no YAML dependency)."""
+    found = re.search(r"^instruction:\s*\|-?\n((?:[ \t]+.*\n|[ \t]*\n)*)",
+                      (task_dir / "task.yaml").read_text(), re.M)
+    if found is None:
+        raise ValueError(f"{task_dir}: no block instruction in task.yaml")
+    return textwrap.dedent(found.group(1)).strip()
+
+
+def task_usable(task_dir: Path) -> str | None:
+    """Why the task can't run on the Docker sandbox, or None if it can."""
+    services = compose_services(task_dir)
+    if services != ["client"]:
+        return f"unsupported compose services: {services}"
+    if not (task_dir / "solution.sh").exists():  # solution.yaml tasks script tmux keystrokes
+        return "no solution.sh"
+    return None
+
+
+async def run_tests(sandbox: Any, task_dir: Path, timeout: float) -> tuple[bool, str]:
+    """Copy the task's tests to /tests as terminal-bench does and run them."""
+    await docker_checked("exec", sandbox.env_id, "mkdir", "-p", TEST_DIR)
+    await docker_checked("cp", str(task_dir / "run-tests.sh"), f"{sandbox.env_id}:{TEST_DIR}/")
+    if (task_dir / "tests").is_dir():
+        await docker_checked("cp", f"{task_dir / 'tests'}/.", f"{sandbox.env_id}:{TEST_DIR}/")
+    sandbox.timeout_seconds = timeout
+    value = await sandbox.execute(BashCall(f"TEST_DIR={TEST_DIR} bash {TEST_DIR}/run-tests.sh"))
+    result = decode_result(value)
+    return bool(result and result.exit_code == 0), result.output if result else value
+
+
 async def build_task_image(task_dir: Path) -> str:
     tag = f"fuzzytv-tb-{task_dir.name.lower()}"
     await docker_checked("build", "-q", "-t", tag, str(task_dir))
@@ -51,11 +83,9 @@ async def build_task_image(task_dir: Path) -> str:
 async def run_task(task_dir: Path, conformance: bool = False) -> dict[str, Any]:
     report: dict[str, Any] = {"task": task_dir.name}
     start = time.perf_counter()
-    services = compose_services(task_dir)
-    if services != ["client"]:
-        return {**report, "error": f"unsupported compose services: {services}"}
-    if not (task_dir / "solution.sh").exists():  # solution.yaml tasks script tmux keystrokes
-        return {**report, "error": "no solution.sh"}
+    problem = task_usable(task_dir)
+    if problem:
+        return {**report, "error": problem}
     try:
         image = await build_task_image(task_dir)
     except RuntimeError as error:
@@ -85,16 +115,9 @@ async def run_task(task_dir: Path, conformance: bool = False) -> dict[str, Any]:
         result = decode_result(value)
         report["solution_exit"] = result.exit_code if result else value[:200]
 
-        await docker_checked("exec", sandbox.env_id, "mkdir", "-p", TEST_DIR)
-        await docker_checked("cp", str(task_dir / "run-tests.sh"), f"{sandbox.env_id}:{TEST_DIR}/")
-        if (task_dir / "tests").is_dir():
-            await docker_checked("cp", f"{task_dir / 'tests'}/.", f"{sandbox.env_id}:{TEST_DIR}/")
-        sandbox.timeout_seconds = test_timeout
-        value = await sandbox.execute(BashCall(f"TEST_DIR={TEST_DIR} bash {TEST_DIR}/run-tests.sh"))
-        result = decode_result(value)
-        report["tests_passed"] = bool(result and result.exit_code == 0)
+        report["tests_passed"], output = await run_tests(sandbox, task_dir, test_timeout)
         if not report["tests_passed"]:
-            report["test_output_tail"] = (result.output if result else value)[-500:]
+            report["test_output_tail"] = output[-500:]
     finally:
         await sandbox.stop()
     report["seconds"] = round(time.perf_counter() - start, 1)
