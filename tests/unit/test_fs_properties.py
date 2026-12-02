@@ -66,18 +66,43 @@ def spell(rng: random.Random, path: str, cwd: str) -> str:
     return rng.choice(options)
 
 
+NEW_DIRS = ["n", "n/m", "d/new"]  # do not exist until a rollout creates them
+
+
 def random_step(rng: random.Random, app: Path, cwd: str) -> str:
+    """One command, or with some probability an && chain of commands."""
+    if rng.random() < 0.25:
+        parts, part_cwd = [], cwd
+        for _ in range(rng.randint(2, 3)):
+            part = random_command(rng, app, part_cwd)
+            parts.append(part)
+            if part.startswith("cd ") and os.path.isdir(
+                os.path.normpath(os.path.join(part_cwd, part[3:]))
+            ):
+                part_cwd = os.path.normpath(os.path.join(part_cwd, part[3:]))
+        return " && ".join(parts)
+    return random_command(rng, app, cwd)
+
+
+def random_command(rng: random.Random, app: Path, cwd: str) -> str:
     # Includes paths that do not exist yet, so reads see both outcomes.
-    file = str(app / rng.choice(["a.txt", "b.txt", "d/c.txt", "new.txt", "d/new.txt", "d", "e.txt"]))
-    directory = str(app / rng.choice([".", "d", "d/e", "new.txt", "missing"]))
-    kind = rng.choices(["cat", "ls", "echo", "append", "cd"], [5, 4, 2, 1, 1])[0]
+    file = str(app / rng.choice(
+        ["a.txt", "b.txt", "d/c.txt", "new.txt", "d/new.txt", "d", "e.txt", "n/x.txt", "d/new/y"]
+    ))
+    directory = str(app / rng.choice([".", "d", "d/e", "new.txt", "missing", *NEW_DIRS]))
+    kind = rng.choices(
+        ["cat", "ls", "echo", "append", "cd", "mkdir"], [5, 4, 2, 1, 1, 1]
+    )[0]
     text = rng.choice(["hi", "bye", "two words", "'quoted  text'"])
     if kind == "cat":
         return f"cat {spell(rng, file, cwd)}"
     if kind == "ls":
         return f"ls {spell(rng, directory, cwd)}"
     if kind == "cd":
-        return f"cd {spell(rng, str(app / rng.choice(['.', 'd', 'd/e'])), cwd)}"
+        return f"cd {spell(rng, str(app / rng.choice(['.', 'd', 'd/e', *NEW_DIRS])), cwd)}"
+    if kind == "mkdir":
+        flag = rng.choice(["", "-p "])
+        return f"mkdir {flag}{spell(rng, str(app / rng.choice(['d', *NEW_DIRS])), cwd)}"
     operator = ">" if kind == "echo" else ">>"
     return f"echo {text} {operator} {spell(rng, file, cwd)}"
 
@@ -86,12 +111,35 @@ def observable(command: str, result: subprocess.CompletedProcess[str]) -> tuple[
     """What a cached read must reproduce. Failed `cat` errors name the path as typed,
     which is a documented limitation (see docs/state-tracking.md), so stderr is
     compared for failed `cat` only by exit status."""
-    if command.startswith("cat") and result.returncode != 0:
+    if result.returncode != 0 and (command.startswith("cat ") or "&& cat " in command):
         return (result.returncode, result.stdout)
     return (result.returncode, result.stdout, result.stderr)
 
 
-def run_rollouts(root: Path, seed: int, drop_reads: bool = False) -> tuple[int, list[str]]:
+def directory_step(rng: random.Random, app: Path, cwd: str) -> str:
+    """Commands around directories that don't exist yet: mkdir, writes into them,
+    and && chains that cd before writing. Small universe, so sequences repeat."""
+    def p(rel: str) -> str:
+        return spell(rng, str(app / rel), cwd)
+
+    return rng.choice([
+        lambda: f"mkdir {p(rng.choice(['n', 'n/m']))}",
+        lambda: f"mkdir -p {p('n/m')}",
+        lambda: f"echo hi > {p(rng.choice(['n/x', 'n/m/y']))}",
+        lambda: f"cd {p('n')} && echo bye > {rng.choice(['x', 'm/y'])} && cd ..",
+        lambda: f"mkdir {p('n')} && echo new > {p('n/x')}",
+        lambda: f"cat {p(rng.choice(['n/x', 'n/m/y', 'n']))}",
+        lambda: f"ls {p(rng.choice(['n', 'n/m']))}",
+        lambda: f"cat {p('n/x')} && cat {p('n/m/y')}",
+    ])()
+
+
+STEPS = {"mixed": random_step, "directories": directory_step}
+
+
+def run_rollouts(
+    root: Path, seed: int, step: Any = random_step, drop_reads: bool = False
+) -> tuple[int, list[str]]:
     """Replay random rollouts; return (cache hits, mismatches) over a shared fuzzy cache."""
     rng = random.Random(seed)
     cache: dict[str, tuple[str, tuple[Any, ...]]] = {}
@@ -102,17 +150,17 @@ def run_rollouts(root: Path, seed: int, drop_reads: bool = False) -> tuple[int, 
         cwd = str(app)
         tracker = StateTracker("task")
         for _ in range(10):
-            command = random_step(rng, app, cwd)
+            command = step(rng, app, cwd)
             analysis = FS.analyze(bash_call(command), CallContext(cwd=cwd))
             if drop_reads and analysis.fuzzy_eligible:
                 analysis = CallAnalysis(analysis.canonical)
             key = tracker.fuzzy_key(analysis)
-            if command.startswith("cd "):
-                moved = bash(f"{command} && pwd", cwd, root)
-                if moved.returncode == 0:
-                    cwd = moved.stdout.strip()
-            else:
-                value = observable(command, bash(command, cwd, root))
+            # Run, then record where the shell ended up (a chain may stop after its cd).
+            pwd_file = root / "pwd"
+            result = bash(f'{command}\nstatus=$?; pwd > "{pwd_file}"; exit $status', cwd, root)
+            cwd = pwd_file.read_text().strip()
+            if not command.startswith("cd "):
+                value = observable(command, result)
                 if key is not None:
                     earlier = cache.setdefault(key, (command, value))
                     if earlier[1] == value:
@@ -123,8 +171,9 @@ def run_rollouts(root: Path, seed: int, drop_reads: bool = False) -> tuple[int, 
     return hits, mismatches
 
 
-def test_same_fuzzy_key_means_same_bash_output(root: Path) -> None:
-    hits, mismatches = run_rollouts(root, seed=1)
+@pytest.mark.parametrize("grammar", STEPS)
+def test_same_fuzzy_key_means_same_bash_output(root: Path, grammar: str) -> None:
+    hits, mismatches = run_rollouts(root, seed=1, step=STEPS[grammar])
     assert not mismatches, mismatches[:5]
     assert hits > ROLLOUTS  # not vacuous
 
@@ -139,14 +188,14 @@ FUZZ_WORDS = [
     "cat", "ls", "echo", "cd", "grep", "wc", "x", "a.txt", "./a.txt", "d", "d/c.txt", "d/", "..",
     "../up.txt", "out.txt", ">", ">>", ">&", "2>", "&>", ";", "&&", "||", "|", "&", "<", "'", '"',
     "\\", "$X", "$(echo a.txt)", "`echo a.txt`", "*", "?", "[a]", "{a,b}", "{a}", "~", "#", "!",
-    "\n", "X=1", "-n", "-l", "''",
+    "\n", "X=1", "-n", "-l", "''", "mkdir", "-p", "n", "n/m", "d/e",
 ]
 
 
 def fuzz_command(rng: random.Random) -> str:
     words = [rng.choice(FUZZ_WORDS) for _ in range(rng.randint(1, 6))]
     if rng.random() < 0.7:
-        words[0] = rng.choice(["cat", "ls", "echo", "cd"])
+        words[0] = rng.choice(["cat", "ls", "echo", "cd", "mkdir"])
     return rng.choice(["", " "]).join(words) if rng.random() < 0.3 else " ".join(words)
 
 
@@ -160,6 +209,14 @@ def snapshot(root: Path) -> dict[str, str | None]:
 
 def changed_paths(before: dict[str, str | None], after: dict[str, str | None]) -> set[str]:
     return {p for p in before.keys() | after.keys() if before.get(p, "<none>") != after.get(p, "<none>")}
+
+
+def assert_writes_cover(command: str, analysis: CallAnalysis, changed: set[str]) -> None:
+    if analysis.fuzzy_eligible or not analysis.writes:
+        assert not changed, (command, changed)
+    for path in changed:
+        assert fs_file(path) in analysis.writes, (command, path, analysis)
+        assert fs_dir(os.path.dirname(path)) in analysis.writes, (command, path, analysis)
 
 
 def test_reported_writes_cover_what_bash_actually_changes(root: Path) -> None:
@@ -180,12 +237,24 @@ def test_reported_writes_cover_what_bash_actually_changes(root: Path) -> None:
             continue
         understood += 1
         eligible += analysis.fuzzy_eligible
-        if analysis.fuzzy_eligible or not analysis.writes:
-            assert not changed, (command, changed)
-        for path in changed:
-            assert fs_file(path) in analysis.writes, (command, path, analysis)
-            assert fs_dir(os.path.dirname(path)) in analysis.writes, (command, path, analysis)
+        assert_writes_cover(command, analysis, changed)
     assert understood > FUZZED // 20 and eligible > 0  # not vacuous
+
+
+def test_reported_writes_cover_directory_sequences(root: Path) -> None:
+    rng = random.Random(5)
+    for _ in range(ROLLOUTS):
+        app = reset(root)
+        cwd = str(app)
+        for _ in range(6):
+            command = directory_step(rng, app, cwd)
+            analysis = FS.analyze(bash_call(command), CallContext(cwd=cwd))
+            before = snapshot(app)
+            pwd_file = root / "pwd"
+            bash(f'{command}\nstatus=$?; pwd > "{pwd_file}"; exit $status', cwd, root)
+            cwd = pwd_file.read_text().strip()
+            assert not analysis.writes_unknown, (command, analysis.reason)
+            assert_writes_cover(command, analysis, changed_paths(before, snapshot(app)))
 
 
 def test_reported_cwd_matches_bash(root: Path) -> None:

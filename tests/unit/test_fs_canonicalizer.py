@@ -58,7 +58,16 @@ def analyze(command: str, ctx: CallContext = APP) -> CallAnalysis:
         "rm a.txt",
         "mv a.txt b.txt",
         "touch a.txt",
-        "mkdir d",
+        "mkdir -m 700 d",
+        "mkdir d -p",
+        "mkdir",
+        "mkdir /",
+        "cat a.txt || ls",
+        "cat a.txt & ls",
+        "cat a.txt &&& ls",
+        "cat a.txt && rm a.txt",
+        "cd d && python run.py",
+        "ls > out.txt && cat a.txt",
     ],
 )
 def test_commands_that_may_write_or_chain_are_fully_unknown(command: str) -> None:
@@ -318,5 +327,107 @@ def test_never_more_eligible_than_the_oracle_and_writes_agree() -> None:
                 if real.fuzzy_eligible:
                     assert not step.oracle["writes"] and step.oracle["canonical"] is not None
                     assert set(step.oracle["reads"]) <= real.reads
-                elif real.canonical is not None:
+                elif real.canonical is not None and not step.oracle["writes_unknown"]:
+                    # The oracle predates && chains, so it calls `cd src && ls` unknown.
                     assert real.writes == set(step.oracle["writes"])
+
+
+# ------------------------------------------------------------------ && chains
+
+
+def test_chain_of_reads_is_eligible_and_unions_reads() -> None:
+    a = analyze("cat a.txt && ls d")
+    assert a.canonical == "cat /app/a.txt && ls /app/d # as d"
+    assert a.reads == {fs_file("/app/a.txt"), fs_dir("/app/d"), fs_file("/app/d")}
+    assert a.fuzzy_eligible
+
+
+def test_chain_resolves_later_paths_against_cd_in_the_chain() -> None:
+    a = analyze("cd src && ls && cat main.py")
+    assert a.canonical == "cd /app/src && ls /app/src && cat /app/src/main.py"
+    assert a.writes == {CWD}
+    assert a.reads == {fs_dir("/app/src"), fs_file("/app/src/main.py")}
+    assert not a.fuzzy_eligible
+    assert analyze("cd src && cd .. && cat x").reads == {fs_file("/app/x")}
+
+
+def test_chain_with_relative_cd_and_no_cwd_is_unknown() -> None:
+    assert analyze("cd src && cat a", NO_CWD).writes_unknown
+    assert analyze("cd /app && cat a", NO_CWD).reads == {fs_file("/app/a")}
+
+
+def test_chain_spacing_does_not_matter() -> None:
+    assert analyze("cat a&&cat b").canonical == analyze("cat a  &&  cat b").canonical
+
+
+def test_chain_order_matters() -> None:
+    assert analyze("cat a && cat b").canonical != analyze("cat b && cat a").canonical
+
+
+def test_chain_with_read_only_unknown_part() -> None:
+    read_only = analyze("cat a && grep x b")
+    assert read_only.reads_unknown and not read_only.writes_unknown
+    assert analyze("cd src && grep x b").writes_unknown  # a known write needs canonical text
+
+
+def test_quoted_ampersands_are_text() -> None:
+    assert analyze("cat 'a&&b'").reads == {fs_file("/app/a&&b")}
+    assert analyze("echo '&&' > f").canonical == "echo '&&' > /app/f"
+
+
+@pytest.mark.parametrize("command", ["&& ls", "ls &&", "ls && && ls", "ls &&  "])
+def test_empty_command_in_chain_is_unknown(command: str) -> None:
+    a = analyze(command)
+    assert a.writes_unknown and a.reason == "empty command in && chain"
+
+
+def test_redirect_applies_to_its_own_segment() -> None:
+    a = analyze("echo hi > d/f && cat d/f")
+    assert a.writes == {fs_file("/app/d/f"), fs_dir("/app/d")}
+    assert fs_file("/app/d/f") in a.reads
+
+
+# ---------------------------------------------------------------------- mkdir
+
+
+def test_mkdir_writes_entries_and_existence() -> None:
+    a = analyze("mkdir out")
+    assert a.canonical == "mkdir /app/out"
+    assert a.writes == {fs_dir("/app"), fs_dir("/app/out"), fs_file("/app/out")}
+    assert a.reads == {fs_file("/app")}
+    assert not a.fuzzy_eligible
+
+
+def test_mkdir_spellings_match_and_operands_keep_order() -> None:
+    assert analyze("mkdir ./out/").canonical == analyze("mkdir /app/out").canonical
+    assert analyze("mkdir a b").canonical != analyze("mkdir b a").canonical
+
+
+def test_mkdir_p_may_create_every_ancestor() -> None:
+    a = analyze("mkdir -p x/y", SRC)
+    assert a.canonical == "mkdir -p /app/src/x/y"
+    for path in ("/app", "/app/src", "/app/src/x", "/app/src/x/y"):
+        assert {fs_dir(path), fs_file(path)} <= a.writes
+    assert fs_dir("/") in a.writes
+    assert analyze("mkdir -p x").canonical != analyze("mkdir x").canonical
+
+
+def test_write_into_a_new_directory_depends_on_mkdir() -> None:
+    # `echo hi > d/x` fails before `mkdir d` and succeeds after it, so the
+    # version it gives d/x must differ, or a later `cat d/x` could be a false hit.
+    read = analyze("cat d/x")
+    without = StateTracker("t")
+    with_dir = StateTracker("t")
+    with_dir.observe(analyze("mkdir d"))
+    for tracker in (without, with_dir):
+        tracker.observe(analyze("echo hi > d/x"))
+    assert without.fuzzy_key(read) != with_dir.fuzzy_key(read)
+
+
+def test_unrelated_write_still_does_not_affect_a_read() -> None:
+    read = analyze("cat config.json")
+    before = StateTracker("t")
+    after = StateTracker("t")
+    after.observe(analyze("echo note >> notes.txt"))
+    after.observe(analyze("mkdir data"))
+    assert before.fuzzy_key(read) == after.fuzzy_key(read)

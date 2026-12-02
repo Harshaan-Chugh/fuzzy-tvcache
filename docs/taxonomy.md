@@ -8,7 +8,7 @@
 | SQL schema read | `PRAGMA table_info(t)` | Yes | Reads `t` (its schema changes only through DDL on `t`). |
 | SQL txn/session | `BEGIN`, other `PRAGMA`s, `ATTACH`, `SET` | No | Unknown. Forces fallback. |
 | FS read | `cat <files>`, `ls [path]` | Yes, without flags | Depends on cwd-resolved paths. `ls` depends on the directory entry set, and `-l` adds metadata. |
-| FS write | `echo > f`, `echo >> f` | No (execute) | Known writes. `rm`, `mv`, `touch`, `mkdir` are currently unknown (see below). |
+| FS write | `echo > f`, `echo >> f`, `mkdir [-p] d` | No (execute) | Known writes. `rm`, `mv`, `touch` are currently unknown (see below). |
 | Arbitrary shell | pipes, scripts, `python x.py`, globs | No | Unknown reads and writes. Poisons state. |
 | Volatile | `date`, `$RANDOM`, network | No | Not deterministic even with identical state. |
 | Terminal test | `TestToolCall` | Exact only | Depends on the full state. |
@@ -53,15 +53,29 @@ Initial supported set: SQL `SELECT` (single statement, no functions with side ef
 
 ## Filesystem canonicalizer (`fuzzytv.fs.FsCanonicalizer`)
 
-- A command is analyzed only if bash would read it as one simple command of literal words. Unquoted
-  control operators, expansions, globs, `~`, `#`, `!`, backslashes, brace expansion, control
+- A command is analyzed only if bash would read it as simple commands of literal words, optionally
+  joined by `&&`. Other unquoted control operators (`;`, `||`, `|`, `&`, newlines), expansions, globs, `~`, `#`, `!`, backslashes, brace expansion, control
   characters and any redirect other than a trailing `echo … > target` or `>> target` are `unknown`.
   This check runs before the command name is looked at, so `ls>out` can't pass as a read.
 - Supported: `cat <files>`, `ls [path]`, `echo [words]`, `echo [words] > file`, `echo [words] >> file`,
-  `cd <path>`. There is no flag allowlist yet: `cat`/`ls` flags are `reads_unknown`.
+  `cd <path>`, `mkdir [-p] <dirs>`, and `&&` chains of these. There is no flag allowlist yet:
+  `cat`/`ls` flags are `reads_unknown`, other `mkdir` flags are `unknown`.
+- `a && b` runs `b` only if `a` succeeded, so a chain reads and writes the union of its commands,
+  and a command after `cd d` resolves its paths against `d`. A chain with an unknown write is
+  unknown. A chain with only an unanalyzed read (`cat a && grep x b`) is `reads_unknown`, unless
+  it also writes: a known write needs canonical text, so then the whole chain is `unknown`.
+- `mkdir p` writes `fs:dir:p`, `fs:dir` of the parent, and `fs:file:p`, because `cat p` changes
+  from "No such file" to "Is a directory". `mkdir -p` writes those keys for every ancestor it may
+  create. `fs:file:p` therefore also tracks whether anything exists at `p`, and `echo > p/x` and
+  `mkdir p/x` read it: whether the parent exists decides whether they succeed. Without that
+  read, a failed `echo hi > d/x` before `mkdir d` and a successful one after it would give `d/x`
+  the same version (`test_write_into_a_new_directory_depends_on_mkdir`; the bash differential
+  test shows the resulting false hit).
 - `grep`, `head`, `tail` and `wc` are `reads_unknown` only, so they don't disable later calls.
-  Everything else is `unknown`, including `rm`, `mv`, `touch` and `mkdir`: `mv a b` writes `b/a` if
+  Everything else is `unknown`, including `rm`, `mv` and `touch`: `mv a b` writes `b/a` if
   `b` is a directory, which the command text can't show.
+- Changing these rules changes canonical text and dependencies, so a cache shared across versions
+  needs a new `CacheScope` policy version (the `&&`/`mkdir` change of 2026-12-01 is one).
 - Canonical form: resolved absolute paths, each word `shlex`-quoted, so `cat 'a /app/b'` and
   `cat a /app/b` stay distinct. It isn't guaranteed to be runnable.
 - Only leading `..` is collapsed, against the cwd. `missing/../f` fails and `link/../f` can be another
@@ -75,4 +89,5 @@ Initial supported set: SQL `SELECT` (single statement, no functions with side ef
 - Assumptions and the known `cat` limitation are in `docs/state-tracking.md`.
 - Tests: `tests/unit/test_fs_canonicalizer.py` covers edge cases. `tests/unit/test_fs_properties.py`
   runs randomized differential checks against real bash in a temp tree: equal fuzzy keys give equal
-  output, and reported writes cover every change on disk. Raise `FUZZYTV_FS_FUZZ` for longer runs.
+  output, and reported writes cover every change on disk. A second command generator focuses on
+  `mkdir`, writes into new directories and chains that `cd` first. Raise `FUZZYTV_FS_FUZZ` for longer runs.

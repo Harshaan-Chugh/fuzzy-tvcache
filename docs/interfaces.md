@@ -35,7 +35,7 @@ Build these with the helpers `sql_table`, `fs_file`, `fs_dir` and `CWD`, never b
 | Name | Covers |
 |---|---|
 | `sql:table:<db>.<table>` | Rows **and** schema. DDL on a table is a write to this key. |
-| `fs:file:<abs path>` | Contents and existence of a file. |
+| `fs:file:<abs path>` | Contents and existence of a file, and whether anything exists at that path: `mkdir` writes it, `echo >` and `mkdir` read it for the parent. |
 | `fs:dir:<abs path>` | Set of entry names in a directory. Creating or deleting a file writes its parent directory. |
 | `fs:cwd` | The shell's current directory. `cd` writes it. |
 | `sql:schema:<db>` | The set of schema objects in a database and their definitions, i.e. what `sqlite_master` shows. Every DDL statement writes it, in addition to its `sql:table` key. Build it with `sql_schema(db)`. |
@@ -73,8 +73,11 @@ equivalent when output includes headers (see `docs/evaluation.md`).
 | `ls /app` | `ls /app` | `fs:dir:/app` | — | eligible (`/app` is the cwd, so it must be a directory) |
 | `ls data` | `ls /app/data # as data` | `fs:dir:/app/data`, `fs:file:/app/data` | — | eligible (may be a file: spelling reaches the output, and `echo > data` must invalidate it) |
 | `ls -l /app` | — | — | — | `reads_unknown`, `"unsupported flag -l"` |
-| `echo hi > a.txt` | `echo hi > /app/a.txt` | — | `fs:file:/app/a.txt`, `fs:dir:/app` | — |
+| `echo hi > a.txt` | `echo hi > /app/a.txt` | `fs:file:/app` (parent exists) | `fs:file:/app/a.txt`, `fs:dir:/app` | — |
 | `cd data` | `cd /app/data` | — | `fs:cwd` | — |
+| `mkdir out` | `mkdir /app/out` | `fs:file:/app` | `fs:dir:/app`, `fs:dir:/app/out`, `fs:file:/app/out` | — |
+| `cd src && cat main.py` | `cd /app/src && cat /app/src/main.py` | `fs:file:/app/src/main.py` | `fs:cwd` | — |
+| `cat a.txt && ls` | `cat /app/a.txt && ls /app` | `fs:file:/app/a.txt`, `fs:dir:/app` | — | eligible |
 | `grep foo a.txt` | `None` | — | — | `reads_unknown`, `"unsupported command: grep"` |
 | `cat *.txt` | — | — | — | `unknown("glob")` |
 | `python run.py` | — | — | — | `unknown("unsupported command: python")` |
