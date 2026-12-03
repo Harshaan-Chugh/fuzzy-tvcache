@@ -1,5 +1,7 @@
 """Relevant-state reuse with execution and replay delegated to upstream."""
 
+import hashlib
+from collections import deque
 from collections.abc import Callable
 from dataclasses import replace
 from typing import Any
@@ -73,14 +75,21 @@ class RelevantStateExecutor(TvcacheToolExecutor):
         self.cwd = initial_cwd  # logical cwd; meaningful only with command_results
         self.last_decision: CacheDecision | None = None
         self._history: list[tuple[str, bool]] = []
+        # Observe results, not live file/table contents. Digests bound memory
+        # while retaining output, exit-code and cwd checks for physical replay.
+        self._result_digests: list[bytes | None] = []
+        self._stateful_replays: list[bytes | None] | None = None
+        self._pending_replays: deque[bytes | None] = deque()
         self._in_lookup = False
         super().__init__(
-            observed_sandbox_class(tool_call_env_class, self._disable),
+            observed_sandbox_class(
+                tool_call_env_class, self._disable, self._check_replayed_result
+            ),
             tool_call_class, task_id, host=host, port=port, **executor_options,
         )
         self._lookup = LookupAdapter(self.client, self.index, self.stats)
         if command_results:
-            self._lookup.accept = lambda value: decode_result(value) is not None
+            self._lookup.accept = self._valid_terminal_entry
         self.client = self._lookup
 
     def _disable(self, reason: str) -> None:
@@ -89,6 +98,38 @@ class RelevantStateExecutor(TvcacheToolExecutor):
     def _context(self) -> CallContext:
         context = self.context_provider() if self.context_provider else CallContext()
         return replace(context, cwd=self.cwd) if self.command_results else context
+
+    @staticmethod
+    def _valid_terminal_entry(value: str) -> bool:
+        result = decode_result(value)
+        return result is not None and result.exit_code == 0 and result.cwd is None
+
+    def _check_replayed_result(self, call: ToolCall, value: str) -> None:
+        if not self._pending_replays:
+            return
+        expected = self._pending_replays.popleft()
+        if (
+            expected is None
+            or decode_result(value) is None
+            or hashlib.sha256(value.encode("utf-8")).digest() != expected
+        ):
+            self._disable("terminal replay diverged from the observed logical result")
+            # Raised before upstream inserts this replay result or executes
+            # anything after it. Upstream discards the uncertain environment.
+            raise RuntimeError("terminal replay diverged; rollout execution aborted")
+
+    async def _execute_and_insert(
+        self, environment: Sandbox, path: list[str],
+        suffix_calls: list[ToolCall], resume_depth: int,
+    ) -> str:
+        if self.command_results and self._stateful_replays is not None:
+            self._pending_replays = deque(self._stateful_replays[resume_depth:])
+        try:
+            return await super()._execute_and_insert(
+                environment, path, suffix_calls, resume_depth
+            )
+        finally:
+            self._pending_replays.clear()
 
     def _settle_command(
         self, value: str, source: str, analysis: CallAnalysis
@@ -137,11 +178,20 @@ class RelevantStateExecutor(TvcacheToolExecutor):
             signatures = [
                 (call.serialize(), call.will_mutate_state()) for call in tool_commands
             ]
-            if (
-                len(signatures) != len(self._history) + 1
-                or signatures[:-1] != self._history
-            ):
+            history_matches = (
+                len(signatures) == len(self._history) + 1
+                and signatures[:-1] == self._history
+            )
+            if not history_matches:
                 self._disable("tool history is not a sequential append")
+            self._stateful_replays = (
+                [
+                    self._result_digests[index]
+                    for index, (_, mutating) in enumerate(signatures[:-1])
+                    if mutating
+                ]
+                if self.command_results and history_matches else None
+            )
             current = tool_commands[-1]
             try:
                 analysis = self.canonicalizer.analyze(
@@ -165,6 +215,15 @@ class RelevantStateExecutor(TvcacheToolExecutor):
                 value = await super().lookup_or_execute(tool_commands)
             except BaseException:
                 self._disable("lookup or execution did not complete")
+                if self.command_results:
+                    self.cwd = None
+                    # Upstream catches Exception, but CancelledError is a
+                    # BaseException and can leave a partially changed live env.
+                    if self.rollout_sandbox is not None:
+                        self._schedule_stop(self.rollout_sandbox)
+                        self.rollout_sandbox = None
+                        self.sandbox_history = []
+                        self.snapshot_policy.reset()
                 raise
 
             if value.startswith(FAILED_PREFIX):
@@ -179,6 +238,14 @@ class RelevantStateExecutor(TvcacheToolExecutor):
             if observe:
                 self.tracker.observe(analysis)
             self._history = signatures
+            if self.command_results:
+                digest = (
+                    hashlib.sha256(value.encode("utf-8")).digest()
+                    if decode_result(value) is not None else None
+                )
+                if not history_matches:
+                    self._result_digests = [None] * (len(signatures) - 1)
+                self._result_digests.append(digest)
             if source == "exact":
                 self.stats.exact_hits += 1
             elif source == "fuzzy":

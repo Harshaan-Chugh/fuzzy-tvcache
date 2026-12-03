@@ -51,7 +51,11 @@ async def _docker(*args: str, timeout: float | None = None) -> tuple[int, str, s
     try:
         out, err = await asyncio.wait_for(process.communicate(), timeout)
     except BaseException:
-        process.kill()
+        if process.returncode is None:
+            try:
+                process.kill()
+            except ProcessLookupError:
+                pass
         await process.wait()
         raise
     return process.returncode, out.decode("utf-8", "replace"), err.decode("utf-8", "replace")
@@ -134,8 +138,16 @@ def docker_sandbox_class(
             except asyncio.TimeoutError:
                 # The command may still be running inside the container; a restart
                 # kills it and keeps the files. Its effects are unknown (R1).
-                await _docker("restart", "-t", "0", self.env_id)
+                code, _, _ = await _docker("restart", "-t", "0", self.env_id)
+                if code != 0:
+                    await self.stop()
+                    return f"{FAILED_PREFIX}: timed out; container recovery failed"
                 return f"{FAILED_PREFIX}: timed out after {self.timeout_seconds}s"
+            except asyncio.CancelledError:
+                # Killing the docker CLI alone does not kill its command in
+                # the container. Remove that container before propagating.
+                await self.stop()
+                raise
             match = _STATUS.fullmatch(status)
             if match is None:  # docker error, missing bash, or the command wrote to fd 3
                 return f"{FAILED_PREFIX}: no status from shell: {status[-200:]!r}"
@@ -149,5 +161,7 @@ def docker_sandbox_class(
                 await _docker("rmi", "-f", self.env_id)
             else:
                 await _docker("rm", "-f", self.env_id)
+            self.env_id = None
+            self.cwd = None
 
     return DockerSandbox

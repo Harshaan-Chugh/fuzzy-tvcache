@@ -4,6 +4,7 @@ Every returned value, cached or not, is compared with an independent sandbox
 that runs the same rollout without a cache.
 """
 
+import asyncio
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -21,6 +22,7 @@ from fuzzytv.interfaces import (
     CallContext,
     CommandResult,
     decode_result,
+    encode_result,
     fs_file,
 )
 from fuzzytv.terminal import BashCall, bash_sandbox_class, bwrap_available
@@ -242,3 +244,148 @@ async def test_uninterpretable_index_entry_is_a_miss(terminal: SimpleNamespace) 
         await writer.index.put(first.keys[0], "legacy plain value", None)
     run = await terminal.rollout(["echo x > notes.txt", "cat ./config.json"])
     assert run.sources == ["execute", "execute"]
+
+
+@pytest.mark.parametrize("bad_result", [
+    CommandResult("injected failure", 1, "/app"),
+    CommandResult("", 0, "/app/sub"),
+    CommandResult("unexpected output", 0, "/app"),
+])
+async def test_divergent_replay_aborts_before_cache_insertion(
+    terminal: SimpleNamespace, bad_result: CommandResult,
+) -> None:
+    write = BashCall("echo hello > config.json")
+    seed = await terminal.rollout([write.command])
+
+    class DivergentSandbox(terminal.sandbox):
+        async def execute(self, call: BashCall) -> str:
+            if call.command == write.command:
+                return encode_result(bad_result)
+            return await super().execute(call)
+
+    async with terminal.make_executor(sandbox=DivergentSandbox) as executor:
+        await executor.lookup_or_execute([write])
+        assert executor.last_decision.source == "exact"
+        with pytest.raises(RuntimeError, match="terminal replay"):
+            await executor.lookup_or_execute([write, BashCall("cat ./config.json")])
+        assert executor.tracker.fuzzy_disabled
+        assert executor.rollout_sandbox is None
+        assert executor.sandbox_history == []
+        exact = terminal.cache.entries[("task", (write.serialize(),))][0]
+        assert decode_result(exact) == seed.results[0]
+        assert not any(
+            namespace == executor.index.namespace
+            for namespace, path in terminal.cache.entries
+        )
+    assert not list(terminal.base.iterdir())
+
+
+async def test_cancellation_discards_a_partially_mutated_environment(
+    terminal: SimpleNamespace,
+) -> None:
+    mutated = asyncio.Event()
+    blocked = asyncio.Event()
+
+    class BlockingSandbox(terminal.sandbox):
+        async def execute(self, call: BashCall) -> str:
+            value = await super().execute(call)
+            mutated.set()
+            await blocked.wait()
+            return value
+
+    async with terminal.make_executor(sandbox=BlockingSandbox) as executor:
+        pending = asyncio.create_task(executor.lookup_or_execute([
+            BashCall("echo partial > config.json")
+        ]))
+        await mutated.wait()
+        pending.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await pending
+        assert executor.tracker.fuzzy_disabled
+        assert executor.rollout_sandbox is None
+        assert executor.sandbox_history == []
+        assert executor.cwd is None
+        assert terminal.cache.entries == {}
+    assert not list(terminal.base.iterdir())
+
+
+@pytest.mark.parametrize("bad_result", [
+    CommandResult("cached failure", 1, None),
+    CommandResult("initial\n", 0, "/foreign-cwd"),
+])
+async def test_invalid_terminal_secondary_result_is_not_reused(
+    terminal: SimpleNamespace, bad_result: CommandResult,
+) -> None:
+    seed = await terminal.rollout(["cat config.json"])
+    async with terminal.make_executor() as writer:
+        await writer.index.put(seed.keys[0], encode_result(bad_result), None)
+    run = await terminal.rollout(["echo x > notes.txt", "cat ./config.json"])
+    assert run.sources == ["execute", "execute"]
+    assert run.results[-1] == CommandResult("initial\n", 0, "/app")
+
+
+async def test_mkdir_and_read_only_chains_reuse_only_relevant_state(
+    terminal: SimpleNamespace,
+) -> None:
+    setup = "mkdir out && echo hi > out/data.txt"
+    first = await terminal.rollout([
+        setup, "cat out/data.txt && cat sub/data.txt"
+    ])
+    second = await terminal.rollout([
+        setup, "echo unrelated > notes.txt",
+        "cat ./out/data.txt&&cat ./sub/data.txt",
+    ])
+    third = await terminal.rollout([
+        setup, "echo changed > out/data.txt",
+        "cat out/data.txt && cat sub/data.txt",
+    ])
+    assert first.sources == ["execute", "execute"]
+    assert second.sources == ["exact", "execute", "fuzzy"]
+    assert second.results[-1] == CommandResult("hi\ndata\n", 0, "/app")
+    assert third.sources == ["exact", "execute", "execute"]
+    assert third.results[-1] == CommandResult("changed\ndata\n", 0, "/app")
+
+
+@pytest.mark.parametrize("command, read, output, cwd", [
+    (
+        "mkdir partial && echo kept > partial/data.txt && cat missing",
+        "cat partial/data.txt", "kept\n", "/app",
+    ),
+    ("mkdir partial sub", "ls partial", "", "/app"),
+    ("cd sub && cat missing", "cat data.txt", "data\n", "/app/sub"),
+])
+async def test_partial_chain_failures_preserve_effects_and_disable_reuse(
+    terminal: SimpleNamespace, command: str, read: str, output: str, cwd: str,
+) -> None:
+    run = await terminal.rollout([command, read])
+    assert run.results[0].exit_code != 0
+    assert run.executor.tracker.fuzzy_disabled
+    assert run.keys[-1] is None
+    assert run.results[-1] == CommandResult(output, 0, cwd)
+
+
+async def test_failed_read_only_chain_does_not_disable_supported_reads(
+    terminal: SimpleNamespace,
+) -> None:
+    await terminal.rollout(["cat config.json"])
+    run = await terminal.rollout([
+        "cat missing && cat sub/data.txt", "cat ./config.json"
+    ])
+    assert run.results[0].exit_code != 0
+    assert not run.executor.tracker.fuzzy_disabled
+    assert run.sources == ["execute", "fuzzy"]
+
+
+async def test_replay_verification_keeps_each_repeated_commands_own_result(
+    terminal: SimpleNamespace,
+) -> None:
+    commands = [
+        "cat config.json", "echo changed > config.json", "cat config.json"
+    ]
+    await terminal.rollout(commands)
+    run = await terminal.rollout([*commands, "echo later > notes.txt"])
+    assert run.sources == ["exact", "exact", "exact", "execute"]
+    assert run.executor.total_executions == 4
+    assert run.results[0].output == "initial\n"
+    assert run.results[2].output == "changed\n"
+    assert not run.executor.tracker.fuzzy_disabled

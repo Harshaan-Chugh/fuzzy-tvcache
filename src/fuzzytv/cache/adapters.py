@@ -60,7 +60,9 @@ class LookupAdapter:
 
 
 def observed_sandbox_class(
-    base: type[Sandbox], on_failure: Callable[[str], None]
+    base: type[Sandbox],
+    on_failure: Callable[[str], None],
+    on_result: Callable[[ToolCall, str], None] | None = None,
 ) -> type[Sandbox]:
     """Monitor physical execution, including calls replayed by upstream."""
 
@@ -89,6 +91,8 @@ def observed_sandbox_class(
                 raise
             if value.startswith(FAILED_PREFIX):
                 on_failure("sandbox reported an execution failure")
+            if on_result is not None:
+                on_result(tool_call, value)
             return value
 
         async def stop(self) -> None:

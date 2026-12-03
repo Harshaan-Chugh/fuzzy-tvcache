@@ -11,6 +11,7 @@ from fuzzytv.terminal import (
     docker_available,
     docker_sandbox_class,
 )
+from fuzzytv.terminal.docker import _docker
 
 IMAGE = "debian:bookworm-slim"
 
@@ -49,4 +50,34 @@ async def test_non_bash_call_and_writes_to_status_fd_fail() -> None:
         assert (await sandbox.execute(SqlCall(""))).startswith(FAILED_PREFIX)
         assert (await sandbox.execute(BashCall("echo spoof >&3"))).startswith(FAILED_PREFIX)
     finally:
+        await sandbox.stop()
+
+
+async def test_cancellation_removes_the_running_command_container() -> None:
+    sandbox = docker_sandbox_class(IMAGE, workdir="/tmp")(task_name="cancel")
+    await sandbox.start()
+    container = sandbox.env_id
+    pending = asyncio.create_task(sandbox.execute(BashCall(
+        "touch /tmp/started; sleep 30; touch /tmp/late"
+    )))
+
+    async def wait_until_started() -> None:
+        while True:
+            code, _, _ = await _docker("exec", container, "test", "-f", "/tmp/started")
+            if code == 0:
+                return
+            await asyncio.sleep(0.05)
+
+    try:
+        await asyncio.wait_for(wait_until_started(), timeout=15)
+        pending.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await pending
+        assert sandbox.env_id is None and sandbox.cwd is None
+        code, _, _ = await _docker("container", "inspect", container)
+        assert code != 0
+    finally:
+        if not pending.done():
+            pending.cancel()
+        await asyncio.gather(pending, return_exceptions=True)
         await sandbox.stop()

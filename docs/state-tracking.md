@@ -228,14 +228,17 @@ tests it. Each rule below says what the executor does and why the resulting fuzz
    is a write to `fs:cwd`. Index entries are stored without a cwd, and a fuzzy hit returns the
    stored output and exit status with the requesting rollout's own cwd. The storing rollout's cwd
    would be wrong whenever the two rollouts read the same file from different directories.
+   Secondary lookup accepts only successful encoded results with a null cwd; malformed,
+   non-zero, and context-bearing entries are treated as misses.
 4. **Cross-check.** If a call that was not analyzed as writing `fs:cwd` (and has no unknown
    writes) returns a different cwd, the analysis was wrong, and fuzzy reuse is disabled.
 5. **Unknown cwd means no fuzzy lookup.** With `initial_cwd=None`, a `None` cwd from the adapter,
    or after a failure, the executor can't say where a hit would leave the shell, so it looks up
    exact only until a result reports the cwd again.
-6. **Non-zero results are never stored.** Error text may spell paths as typed (the `cat`
-   limitation above), so a failed read is executed each time. A failed read with known
-   dependencies doesn't disable later reuse.
+6. **Non-zero results never enter the secondary index.** Error text may spell paths as typed
+   (the `cat` limitation above), so failed reads cannot be fuzzy-reused across spellings.
+   Ordinary exact hits remain possible. A failed read with known dependencies doesn't
+   disable later reuse.
 7. **A failed known write disables fuzzy reuse.** Lineage records a write by its canonical text.
    Whether `echo x > d/f` succeeds depends on whether `d` exists. Since `mkdir` support, the fs
    canonicalizer reports that as a read (`fs:file:d`), but a write can still fail for reasons no
@@ -246,10 +249,32 @@ tests it. Each rule below says what the executor does and why the resulting fuzz
    unsound for the same reason (a failed and a successful `cd d` share canonical text).
 8. **Timeouts and environment failures.** These arrive as upstream `"Failed to execute"` values
    (R1). As before, they disable fuzzy reuse; they also make the cwd unknown.
+9. **Previously observed replay results must match.** In terminal mode, each completed logical
+   call retains a SHA-256 digest of its encoded result, covering output, exit status and cwd.
+   When upstream physically replays a stateful suffix, each result is compared with that
+   occurrence's digest before upstream can insert it or execute the next call. A changed result,
+   or replay of a previously uninterpretable result, disables fuzzy reuse and raises
+   `RuntimeError`. Upstream then discards the uncertain environment. Repeated identical command
+   strings retain separate expectations at their separate history positions. Snapshot resume
+   selects only the expectations after its resume depth; the current call is not a replay.
+   Discontinuous supplied histories already disable fuzzy reuse and have no verified replay
+   expectations. This check detects observable drift; equal outputs do not prove equal contents.
+10. **Cancellation discards uncertain physical state.** A cancelled lookup/execution detaches
+    the terminal sandbox, schedules its stop, clears materialized history and makes logical cwd
+    unknown. Fuzzy disabling remains permanent. Docker command cancellation removes the
+    container as well as cancelling the CLI; killing the CLI alone can leave its command alive.
+    Timeout recovery checks whether restart succeeded and discards the container if it did not.
 
 A snapshot must restore the cwd along with the files (R5): upstream resumes from a snapshot and
-runs the remaining calls there, and their results feed rule 2. A wrong restored cwd would also be
-wrong in `exact` mode; the fuzzy layer adds no way to detect it other than rule 4.
+runs the remaining calls there. Results feed rule 2; verified replay also checks rule 9.
+Bare upstream `TvcacheToolExecutor` remains the `exact` implementation, without these added
+terminal guards. Result digests are rollout-local observability checks, not file/row content
+hashes and not part of `StateTracker`'s relevant-state identity.
+
+A failed compound `&&` call can have completed earlier mutations. Unless its only possible
+write is cwd and the returned cwd verifiably stayed the same, apply rule 7 even when the last
+operation was a read. This preserves actual partial effects for ordinary execution while
+preventing their uncertain lineage from entering the fuzzy index.
 
 Not covered: shell variables, functions, aliases and `$?` carried between calls. The
 canonicalizer analyzes commands that set or expand them as unknown, which disables fuzzy reuse
