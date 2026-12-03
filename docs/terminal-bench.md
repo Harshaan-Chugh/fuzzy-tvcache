@@ -118,9 +118,29 @@ It produces two files:
 
 The progress log prints one JSON line per finished rollout.
 
-To replay these traces, the eval needs a `terminal-bench` entry in
-`fuzzytv.eval.sandboxes` that builds `docker_sandbox_class(initial_state["image"])`. That is
-Rohan's module.
+`--seed` gives rollout (pass p, sample s) the sampling seed `seed + 1000 * p + s`. Before
+2026-12-03 every request carried the same seed, and vLLM then returns the same sample for the
+same prompt: the first `tbench-qwen7b` collection has only 1–2 distinct rollouts per task. Recollect
+before using it for hit rates.
+
+## Replaying traces in the eval
+
+The eval's `terminal-bench` sandbox is this adapter with operation counts. Missing task images
+are built from `$FUZZYTV_TBENCH_TASKS/<task>`. Values are encoded `CommandResult`s, so
+`relevant_state` modes run the executor's terminal mode (cwd from results, starting at the
+trace's `workdir`). There are no oracle analyses for agent traces: use the `real` and
+`real-loose` canonicalizers, with read-only hints off.
+
+```bash
+export DOCKER_DEFAULT_PLATFORM=linux/amd64 FUZZYTV_TBENCH_TASKS=$SCRATCH/cm/tasks_easy_network_skip
+python -m fuzzytv.eval run $OUT/tbench-qwen7b.json --latency-scale 0 --read-only-hints off \
+    --modes none exact canonical:real relevant_state:real relevant_state:real-loose \
+    --out $OUT --name tbench-replay --plot
+```
+
+Snapshot images are removed after each task. Real commands are not always deterministic
+(timestamps, download progress), so the summary's `mismatched_executions` (a reference run
+disagreeing with an uncached execution) is the noise floor for the false-hit count.
 
 Tests: `tests/unit/test_tbench_rollouts.py` uses a scripted model and a fake sandbox. An end-to-end
 check against Docker with a stub endpoint on `hello-world` (2 samples) recorded 3 commands per
