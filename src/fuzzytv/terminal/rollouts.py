@@ -95,11 +95,11 @@ def openai_chat(base_url: str, model: str, *, api_key: str = "EMPTY",
     """Chat completions against an OpenAI-compatible server, without extra deps."""
     url = base_url.rstrip("/") + "/chat/completions"
 
-    def post(messages: list[dict[str, str]]) -> str:
+    def post(messages: list[dict[str, str]], request_seed: int | None) -> str:
         body = {"model": model, "messages": messages, "temperature": temperature,
                 "top_p": top_p, "max_tokens": max_tokens}
-        if seed is not None:
-            body["seed"] = seed
+        if request_seed is not None:
+            body["seed"] = request_seed
         request = urllib.request.Request(
             url, json.dumps(body).encode(),
             {"Content-Type": "application/json", "Authorization": f"Bearer {api_key}"},
@@ -107,8 +107,10 @@ def openai_chat(base_url: str, model: str, *, api_key: str = "EMPTY",
         with urllib.request.urlopen(request, timeout=600) as response:
             return json.load(response)["choices"][0]["message"]["content"] or ""
 
-    async def chat(messages: list[dict[str, str]]) -> str:
-        return await asyncio.to_thread(post, messages)
+    async def chat(messages: list[dict[str, str]], *, seed: int | None = seed) -> str:
+        # A per-request seed makes vLLM sample deterministically, so every
+        # rollout must pass its own; one shared seed gives identical samples.
+        return await asyncio.to_thread(post, messages, seed)
 
     return chat
 
@@ -125,6 +127,7 @@ class Rollout:
     stop_reason: str = ""
     reward: float = 0.0
     seconds: float = 0.0
+    seed: int | None = None  # sampling seed sent with every request of this rollout
 
 
 async def run_rollout(
@@ -146,7 +149,8 @@ async def run_rollout(
                 rollout.stop_reason = "max_turns"
                 break
             try:
-                reply = await chat(window(rollout.messages))
+                reply = await (chat(window(rollout.messages)) if rollout.seed is None
+                               else chat(window(rollout.messages), seed=rollout.seed))
             except Exception as error:  # endpoint down, context overflow, ...
                 rollout.stop_reason = f"model error: {error}"[:300]
                 break
@@ -174,13 +178,15 @@ async def run_rollout(
 
 async def collect(
     task_dirs: list[Path], chat: Chat, *, samples: int = 5, passes: int = 1,
-    concurrency: int = 4, max_turns: int = MAX_TURNS,
+    concurrency: int = 4, max_turns: int = MAX_TURNS, seed: int | None = None,
     sandbox_class_for: Callable[[str], type] | None = None,
     on_done: Callable[[Rollout], None] | None = None,
 ) -> tuple[list[Rollout], dict[str, str]]:
     """Run samples × passes rollouts per task, at most `concurrency` at a time.
 
-    Returns the rollouts and the image of each task. Unusable tasks are skipped
+    With `seed`, rollout (pass p, sample s) samples with seed + 1000 * p + s, so
+    samples differ from each other but a rerun reproduces them. Returns the
+    rollouts and the image of each task. Unusable tasks are skipped
     with a message. `sandbox_class_for(image)` is for tests.
     """
     make_class = sandbox_class_for or (
@@ -194,7 +200,9 @@ async def collect(
             print(f"skip {task_dir.name}: {problem}", flush=True)
             continue
         images[task_dir.name] = image = await build_task_image(task_dir)
-        jobs += [(task_dir, make_class(image), Rollout(task_dir.name, s, p))
+        jobs += [(task_dir, make_class(image), Rollout(
+                    task_dir.name, s, p,
+                    seed=None if seed is None else seed + 1000 * p + s))
                  for p in range(passes) for s in range(samples)]
 
     limit = asyncio.Semaphore(concurrency)
@@ -246,7 +254,7 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--out", type=Path, required=True)
     args = parser.parse_args(argv)
 
-    chat = openai_chat(args.base_url, args.model, api_key=args.api_key, seed=args.seed)
+    chat = openai_chat(args.base_url, args.model, api_key=args.api_key)
 
     def progress(r: Rollout) -> None:
         print(json.dumps({"task": r.task, "sample": r.sample, "pass": r.pass_index,
@@ -256,7 +264,8 @@ def main(argv: list[str] | None = None) -> None:
 
     rollouts, images = asyncio.run(collect(
         args.task_dirs, chat, samples=args.samples, passes=args.passes,
-        concurrency=args.concurrency, max_turns=args.max_turns, on_done=progress,
+        concurrency=args.concurrency, max_turns=args.max_turns, seed=args.seed,
+        on_done=progress,
     ))
     params = {"model": args.model, "samples": args.samples, "passes": args.passes,
               "max_turns": args.max_turns, "temperature": TEMPERATURE, "top_p": TOP_P,

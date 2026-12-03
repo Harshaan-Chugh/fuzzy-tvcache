@@ -1,5 +1,6 @@
 """Rollout collector with a scripted model and a fake sandbox (no Docker, no model)."""
 
+import asyncio
 import json
 from pathlib import Path
 
@@ -144,3 +145,51 @@ async def test_rollout_stops_at_max_turns_and_on_model_error(tmp_path, monkeypat
     [r], _ = await rollouts.collect([task], broken, samples=1,
                                     sandbox_class_for=lambda image: FakeSandbox)
     assert r.stop_reason.startswith("model error") and r.calls == []
+
+
+async def test_each_rollout_samples_with_its_own_seed(tmp_path, monkeypatch):
+    # One shared per-request seed made vLLM return identical samples.
+    task = make_task(tmp_path)
+
+    async def fake_build(task_dir):
+        return "img"
+
+    async def fake_tests(sandbox, task_dir, timeout):
+        return False, "failed"
+
+    monkeypatch.setattr(rollouts, "build_task_image", fake_build)
+    monkeypatch.setattr(rollouts, "run_tests", fake_tests)
+    seeds: list[int | None] = []
+
+    async def chat(messages, seed=None):
+        seeds.append(seed)
+        return DONE
+
+    result, _ = await rollouts.collect([task], chat, samples=3, passes=2, seed=7,
+                                       sandbox_class_for=lambda image: FakeSandbox)
+    assert sorted(seeds) == [7, 8, 9, 1007, 1008, 1009]
+    assert sorted(r.seed for r in result) == sorted(seeds)
+
+
+def test_openai_chat_sends_the_rollout_seed(monkeypatch):
+    bodies = []
+
+    class Response:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+        def read(self):
+            return json.dumps({"choices": [{"message": {"content": "ok"}}]}).encode()
+
+    def fake_urlopen(request, timeout):
+        bodies.append(json.loads(request.data))
+        return Response()
+
+    monkeypatch.setattr(rollouts.urllib.request, "urlopen", fake_urlopen)
+    chat = rollouts.openai_chat("http://x/v1", "m")
+    asyncio.run(chat([{"role": "user", "content": "hi"}]))
+    asyncio.run(chat([{"role": "user", "content": "hi"}], seed=12))
+    assert "seed" not in bodies[0] and bodies[1]["seed"] == 12
