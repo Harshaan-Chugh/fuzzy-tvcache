@@ -36,7 +36,12 @@ from tvclient.tool_call import ToolCall
 from fuzzytv.cache.executor import RelevantStateExecutor
 from fuzzytv.eval.canonicalizers import TimedCanonicalizer, make_canonicalizer
 from fuzzytv.eval.memory_backend import MemoryStore, memory_backend
-from fuzzytv.eval.sandboxes import SANDBOX_FACTORIES, EvalCall, SandboxCounters
+from fuzzytv.eval.sandboxes import (
+    COMMAND_RESULT_KINDS,
+    SANDBOX_FACTORIES,
+    EvalCall,
+    SandboxCounters,
+)
 from fuzzytv.eval.workloads import Step, Task, Workload
 from fuzzytv.interfaces import CacheScope, CallAnalysis, CallContext
 
@@ -227,6 +232,12 @@ async def run_mode(workload: Workload, mode: Mode, config: RunConfig) -> ModeRes
     reasons: Counter = Counter()
     run_id = uuid.uuid4().hex[:12]
     factory = SANDBOX_FACTORIES[workload.kind]
+    terminal = workload.kind in COMMAND_RESULT_KINDS
+    if config.read_only_hints and workload.params.get("will_mutate_state", True) and not any(
+        step.oracle is not None for task in workload.tasks
+        for rollout in task.rollouts for step in rollout
+    ):
+        raise ValueError(f"{workload.name} has no oracle analyses to derive read-only hints from")
     started = time.perf_counter()
 
     with _backend(config) as store:
@@ -234,27 +245,35 @@ async def run_mode(workload: Workload, mode: Mode, config: RunConfig) -> ModeRes
             sandbox_class = factory(task.initial_state, counters)
             reference_class = factory(task.initial_state, reference_counters)
             task_key = f"fuzzytv-eval/{run_id}/{mode.name}/{task.task_id}"
-            for rollout_index, steps in enumerate(task.rollouts):
-                sample = random.Random(
-                    f"{config.seed}/{task.task_id}/{rollout_index}"
-                ).random() < config.sample_rate
-                reference = (
-                    await _reference_values(reference_class, task_key, steps)
-                    if sample else None
-                )
-                first = len(records)
-                values = await _run_rollout(
-                    mode, config, task, task_key, steps, sandbox_class, timed,
-                    counters, rollout_index, records, reasons, workload.params,
-                )
-                for record, value, ref in zip(
-                    records[first:], values, reference or [None] * len(steps),
-                    strict=True,
-                ):
-                    record.validated = ref is not None
-                    record.matched = None if ref is None else value == ref
-                    if config.keep_values or (ref is not None and value != ref):
-                        record.returned, record.reference = value, ref
+            try:
+                for rollout_index, steps in enumerate(task.rollouts):
+                    sample = random.Random(
+                        f"{config.seed}/{task.task_id}/{rollout_index}"
+                    ).random() < config.sample_rate
+                    reference = (
+                        await _reference_values(reference_class, task_key, steps)
+                        if sample else None
+                    )
+                    first = len(records)
+                    values = await _run_rollout(
+                        mode, config, task, task_key, steps, sandbox_class, timed,
+                        counters, rollout_index, records, reasons, workload.params,
+                        terminal,
+                    )
+                    for record, value, ref in zip(
+                        records[first:], values, reference or [None] * len(steps),
+                        strict=True,
+                    ):
+                        record.validated = ref is not None
+                        record.matched = None if ref is None else value == ref
+                        if config.keep_values or (ref is not None and value != ref):
+                            record.returned, record.reference = value, ref
+            finally:
+                # Docker snapshots are images on disk; this task's cache keys are
+                # never looked up again, so drop them before the next task.
+                remove = getattr(sandbox_class, "remove_snapshots", None)
+                if remove is not None:
+                    await remove()
         lookups = store.finds if store is not None else None
         leases = store.outstanding_leases() if store is not None else None
 
@@ -272,7 +291,7 @@ async def _run_rollout(
     mode: Mode, config: RunConfig, task: Task, task_key: str, steps: list[Step],
     sandbox_class: type[Sandbox], timed: TimedCanonicalizer | None,
     counters: SandboxCounters, rollout_index: int, records: list[CallRecord],
-    reasons: Counter, workload_params: dict[str, Any],
+    reasons: Counter, workload_params: dict[str, Any], terminal: bool = False,
 ) -> list[str]:
     values: list[str] = []
 
@@ -308,14 +327,22 @@ async def _run_rollout(
     current: dict[str, CallContext] = {}
     if mode.kind == "relevant_state":
         assert timed is not None
+        # Terminal sandboxes return CommandResults: the executor tracks the cwd
+        # from results instead of from the trace's recorded context.
+        context: dict[str, Any] = (
+            {"command_results": True,
+             "initial_cwd": task.initial_state.get("workdir")
+                            or (steps[0].cwd if steps else None)}
+            if terminal else {"context_provider": lambda: current["ctx"]}
+        )
         executor: TvcacheToolExecutor = RelevantStateExecutor(
             sandbox_class, EvalCall, task_key,
             canonicalizer=timed,
             scope=CacheScope(
                 _initial_state_id(task), f"{mode.canonicalizer}-eval-v1"
             ),
-            context_provider=lambda: current["ctx"],
             call_local_results=True,
+            **context,
             **options,
         )
     else:

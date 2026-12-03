@@ -19,6 +19,7 @@ import os
 import posixpath
 import shlex
 import sqlite3
+import subprocess
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -54,6 +55,8 @@ class SandboxCounters:
     executes: int = 0
     stops: int = 0
     live: set[str] = field(default_factory=set)
+    # Snapshot handles that outlive their sandbox (Docker images), oldest first.
+    cleanup: list[str] = field(default_factory=list)
     # Simulated seconds per operation ("start", "restore", "fork", "execute").
     # Lets the adaptive snapshot policy see realistic relative costs.
     latency: dict[str, float] = field(default_factory=dict)
@@ -403,8 +406,95 @@ def skyrl_sql_sandbox_class(
     return SkyrlSqlSandbox
 
 
+# ---------------------------------------------------------- terminal-bench
+
+
+TBENCH_TASKS_ENV = "FUZZYTV_TBENCH_TASKS"
+
+
+def _ensure_image(initial_state: dict[str, Any]) -> str:
+    """The task image, built from $FUZZYTV_TBENCH_TASKS/<task> if missing."""
+    image = initial_state["image"]
+    probe = subprocess.run(
+        ["docker", "image", "inspect", image], capture_output=True, check=False
+    )
+    if probe.returncode == 0:
+        return image
+    root = os.environ.get(TBENCH_TASKS_ENV)
+    task_dir = os.path.join(root, initial_state["task"]) if root else None
+    if not task_dir or not os.path.isdir(task_dir):
+        raise RuntimeError(
+            f"image {image} not found; set {TBENCH_TASKS_ENV} to the directory that "
+            "holds the task directories (e.g. tasks_easy_network_skip)"
+        )
+    subprocess.run(["docker", "build", "-q", "-t", image, task_dir],
+                   check=True, capture_output=True)
+    return image
+
+
+def terminal_bench_sandbox_class(
+    initial_state: dict[str, Any], counters: SandboxCounters
+) -> type[Sandbox]:
+    """`initial_state = {"task", "image", "workdir"}` (fuzzytv.terminal.rollouts).
+
+    Kevin's Docker sandbox with operation counts. Values are encoded
+    CommandResults, so the runner uses the executor's terminal mode. Snapshot
+    images go to `counters.cleanup`; `remove_snapshots()` deletes them.
+    """
+    from fuzzytv.terminal.docker import docker_sandbox_class
+    from fuzzytv.terminal.rollouts import COMMAND_TIMEOUT
+
+    base = docker_sandbox_class(
+        _ensure_image(initial_state),
+        workdir=initial_state.get("workdir") or None,
+        timeout_seconds=COMMAND_TIMEOUT,
+    )
+    return counted_terminal_class(base, counters)
+
+
+def counted_terminal_class(base: type[Sandbox], counters: SandboxCounters) -> type[Sandbox]:
+    """Count operations of a terminal-contract sandbox class (Docker or a fake)."""
+
+    class CountedTerminalSandbox(base):  # type: ignore[valid-type, misc]
+        async def start(self) -> None:
+            if self.env_id is None:
+                counters.starts += 1
+            else:
+                counters.restores += 1
+            await super().start()
+            counters.live.add(self.env_id)
+
+        async def fork(self) -> Sandbox:
+            counters.forks += 1
+            snapshot = await super().fork()
+            handle = snapshot.get_id()
+            counters.cleanup.append(handle)
+            return CountedTerminalSandbox(self.task_name, handle)
+
+        async def execute(self, tool_call: ToolCall) -> str:
+            counters.executes += 1
+            return await super().execute(tool_call)
+
+        async def stop(self) -> None:
+            counters.stops += 1
+            counters.live.discard(self.env_id)
+            await super().stop()
+
+        @staticmethod
+        async def remove_snapshots() -> None:
+            # Newest first: `docker rmi` refuses an image that has children.
+            while counters.cleanup:
+                await base(task_name="cleanup", env_id=counters.cleanup.pop()).stop()
+
+    return CountedTerminalSandbox
+
+
 SANDBOX_FACTORIES = {
     "sql": sqlite_sandbox_class,
     "fs": shell_sandbox_class,
     "skyrl-sql": skyrl_sql_sandbox_class,
+    "terminal-bench": terminal_bench_sandbox_class,
 }
+
+# Workload kinds whose sandboxes return encoded CommandResults (terminal contract).
+COMMAND_RESULT_KINDS = {"terminal-bench"}

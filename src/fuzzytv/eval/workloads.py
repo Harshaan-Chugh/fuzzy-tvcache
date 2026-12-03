@@ -86,7 +86,7 @@ class Task:
 @dataclass
 class Workload:
     name: str
-    kind: str  # "sql" | "fs"
+    kind: str  # "sql" | "fs" | "skyrl-sql" | "terminal-bench"
     seed: int
     params: dict[str, Any]
     tasks: list[Task]
