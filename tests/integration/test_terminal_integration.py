@@ -1,5 +1,6 @@
 """Terminal mode against a real server; opt in with --run-tvcache-integration."""
 
+import subprocess
 from pathlib import Path
 from uuid import uuid4
 
@@ -9,11 +10,34 @@ from fuzzytv.cache.executor import RelevantStateExecutor
 from fuzzytv.cache.validation import ReferenceValidator
 from fuzzytv.fs import FsCanonicalizer
 from fuzzytv.interfaces import CacheScope, CommandResult, decode_result
-from fuzzytv.terminal import BashCall, bash_sandbox_class, bwrap_available
-
-pytestmark = pytest.mark.skipif(
-    not bwrap_available(), reason="requires bubblewrap and user namespaces"
+from fuzzytv.terminal import (
+    BashCall,
+    bash_sandbox_class,
+    bwrap_available,
+    docker_available,
+    docker_sandbox_class,
 )
+
+INITIAL_FILES = {"/app/notes.txt": "notes\n", "/app/sub/data.txt": "data\n"}
+DOCKERFILE = """FROM debian:bookworm-slim
+RUN mkdir -p /app/sub && echo notes > /app/notes.txt && echo data > /app/sub/data.txt
+WORKDIR /app
+"""
+
+
+@pytest.fixture(params=["bash", "docker"])
+def terminal_sandbox_class(request: pytest.FixtureRequest, tmp_path: Path):
+    if request.param == "bash":
+        if not bwrap_available():
+            pytest.skip("requires bubblewrap and user namespaces")
+        return bash_sandbox_class(tmp_path, INITIAL_FILES)
+    if not docker_available():
+        pytest.skip("requires a running Docker daemon")
+    subprocess.run(
+        ["docker", "build", "-q", "-t", "fuzzytv-terminal-integration", "-"],
+        input=DOCKERFILE.encode(), check=True, capture_output=True,
+    )
+    return docker_sandbox_class("fuzzytv-terminal-integration")
 
 ROLLOUTS = {
     # label: (commands, expected source of each call)
@@ -35,13 +59,11 @@ ROLLOUTS = {
 
 
 async def test_real_server_terminal_rollouts(
-    tmp_path: Path, tvcache_address: tuple[str, int],
+    terminal_sandbox_class, tvcache_address: tuple[str, int],
 ) -> None:
     host, port = tvcache_address
     task = f"terminal-integration-{uuid4().hex}"
-    sandbox_class = bash_sandbox_class(
-        tmp_path, {"/app/notes.txt": "notes\n", "/app/sub/data.txt": "data\n"}
-    )
+    sandbox_class = terminal_sandbox_class
     validated_fuzzy_hits = 0
     for label, (commands, expected) in ROLLOUTS.items():
         reference = sandbox_class(task)

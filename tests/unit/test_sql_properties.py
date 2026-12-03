@@ -242,14 +242,19 @@ def test_surface_variants_collapse():
     assert misses == 0
 
 
+def _tables(keys: frozenset[str]) -> set[str]:
+    """Table names in `sql:table:` keys (the schema key names no table)."""
+    return {k.rsplit(".", 1)[1] for k in keys if k.startswith("sql:table:")}
+
+
 def test_declared_dependencies_cover_real_ones():
     """Reads: dropping any undeclared table leaves output unchanged.
     Writes: every table whose rows, schema or indexes changed is declared."""
     for seed, sql in enumerate(corpus(5, N)):
         conn = make_db(seed)
         a = CANON.analyze({"sql": sql}, CTX)
-        reads = {k.rsplit(".", 1)[1] for k in a.reads}
-        writes = {k.rsplit(".", 1)[1] for k in a.writes}
+        reads = _tables(a.reads)
+        writes = _tables(a.writes)
         after = clone(conn)
         expected = run(after, sql)
         before_state, after_state = snapshot(conn), snapshot(after)
@@ -277,7 +282,7 @@ def test_sqlite_authorizer_agrees():
         touched.clear()
         run(conn, sql)
         a = CANON.analyze({"sql": sql}, CTX)
-        declared = {k.rsplit(".", 1)[1] for k in a.reads | a.writes}
+        declared = _tables(a.reads | a.writes)
         assert touched <= declared, (sql, touched, declared)
 
 

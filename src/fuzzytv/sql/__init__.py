@@ -6,7 +6,13 @@ operator spacing are normalized, and table aliases are renamed positionally
 Table keys are lowercased; merging two keys only over-invalidates, never under.
 
 Statements SQLGlot would rewrite rather than reformat (casts and column types,
-GREATEST/LEAST, CREATE TABLE AS) keep their original text as the canonical form.
+GREATEST/LEAST) keep their original text as the canonical form. So does all DDL:
+SQLite stores object names and statement text as typed in sqlite_master.
+
+Schema-catalog reads (`SELECT name FROM sqlite_master WHERE type = 'table'`) read
+`sql:schema:<db>`, which every DDL statement writes. Only the columns type, name,
+tbl_name and sql (and count(*)) are supported: rootpage depends on page
+allocation, which data writes also change.
 
 Assumptions (otherwise a fuzzy hit may be stale), see docs/taxonomy.md:
   - The initial database has no views, triggers or cascading foreign keys.
@@ -24,7 +30,7 @@ from sqlglot import exp
 from sqlglot.dialects import Dialect
 from sqlglot.optimizer.normalize_identifiers import normalize_identifiers
 
-from fuzzytv.interfaces import CallAnalysis, CallContext, sql_table, unknown
+from fuzzytv.interfaces import CallAnalysis, CallContext, sql_schema, sql_table, unknown
 
 DML = (exp.Insert, exp.Update, exp.Delete)
 DDL = (exp.Create, exp.Drop, exp.Alter)
@@ -34,6 +40,9 @@ VOLATILE_NAMES = {"now", "random", "randomblob", "changes", "total_changes", "la
 NOW_CALLS = {"date()", "time()", "datetime()", "julianday()", "unixepoch()"}  # SQLite: no arg = now
 WRITE_FUNCS = {"nextval", "setval"}
 CATALOGS = {"sqlite_master", "sqlite_schema", "sqlite_temp_master", "sqlite_sequence"}
+# Catalogs whose supported columns are a function of the DDL history alone.
+SCHEMA_CATALOGS = {"sqlite_master", "sqlite_schema"}
+SCHEMA_COLUMNS = {"type", "name", "tbl_name", "sql"}
 # SQLGlot's generator rewrites these (type names, CAST AS DATE -> DATE(), GREATEST -> MAX),
 # which can change SQLite semantics. Statements containing them keep their original text.
 REWRITTEN = (exp.DataType, exp.Greatest, exp.Least)
@@ -92,18 +101,28 @@ class SqlCanonicalizer:
             read_nodes = _tables(stmt)
             write_nodes = _tables(stmt.this) if isinstance(stmt, DML) else []
 
+        schema_reads: frozenset[str] = frozenset()
+        if isinstance(stmt, exp.Query) and any(
+            t.name.lower() in SCHEMA_CATALOGS for t in read_nodes
+        ):
+            problem = _schema_read_problem(stmt, read_nodes, ctx)
+            if problem:
+                return CallAnalysis(None, reads_unknown=True, reason=problem)
+            schema_reads, read_nodes = frozenset({sql_schema(ctx.database)}), []
+
         reads_unknown, reason = False, None
         if any(_volatile(n, self.dialect) for n in stmt.walk()):
             reads_unknown, reason = True, "volatile"
         try:
-            reads = frozenset(_key(t, ctx) for t in read_nodes)
+            reads = frozenset(_key(t, ctx) for t in read_nodes) | schema_reads
             writes = frozenset(_key(t, ctx) for t in write_nodes)
         except LookupError as error:
             if write_nodes:
                 return unknown(str(error))
             return CallAnalysis(None, reads_unknown=True, reason=str(error))
-        # CREATE TABLE AS also keeps its text: column names come from expression spelling.
-        verbatim = stmt.find(*REWRITTEN) or (isinstance(stmt, exp.Create) and stmt.expression)
+        if isinstance(stmt, DDL):  # sqlite_master changes with every DDL statement
+            writes |= {sql_schema(ctx.database)}
+        verbatim = isinstance(stmt, DDL) or stmt.find(*REWRITTEN)
         labels = None if verbatim else _labels(stmt, sql, self.dialect)
         if verbatim or labels is None:
             canonical = sql.strip()
@@ -120,7 +139,8 @@ def _pragma(stmt: exp.Pragma, ctx: CallContext) -> CallAnalysis:
     name, schema = node.this, None
     if isinstance(name, exp.Dot):
         name, schema = name.expression, name.this
-    if not isinstance(name, exp.Var) or name.name.lower() not in TABLE_PRAGMAS:
+    # SQLGlot >= 30 parses the pragma name as an Identifier, older versions as a Var.
+    if not isinstance(name, (exp.Var, exp.Identifier)) or name.name.lower() not in TABLE_PRAGMAS:
         return unknown("unsupported statement: pragma")
     column = node.expression
     if column.table or not isinstance(column.this, exp.Identifier):
@@ -134,6 +154,25 @@ def _pragma(stmt: exp.Pragma, ctx: CallContext) -> CallAnalysis:
         return CallAnalysis(None, reads_unknown=True, reason=f"system table: {table}")
     canonical = f"PRAGMA {name.name.lower()}({table})"
     return CallAnalysis(canonical, frozenset({sql_table(ctx.database, table)}), frozenset())
+
+
+def _schema_read_problem(
+    stmt: exp.Expression, tables: list[exp.Table], ctx: CallContext
+) -> str | None:
+    """Why a query over sqlite_master is not a pure function of the schema, or None."""
+    if not ctx.database:
+        return "unknown database"
+    for table in tables:
+        if table.name.lower() not in SCHEMA_CATALOGS:
+            return f"catalog joined with table: {table.name}"
+        if table.catalog or table.db.lower() not in {"", "main", ctx.database.lower()}:
+            return f"qualified table: {table.sql()}"
+    if any(not isinstance(s.parent, exp.Count) for s in stmt.find_all(exp.Star)):
+        return "system table: * includes rootpage"
+    for column in stmt.find_all(exp.Column):
+        if column.name.lower() not in SCHEMA_COLUMNS:
+            return f"system table column: {column.name}"
+    return None
 
 
 def _labels(stmt: exp.Expression, sql: str, dialect: str) -> str | None:

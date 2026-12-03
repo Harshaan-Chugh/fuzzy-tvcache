@@ -33,7 +33,18 @@
    `check_terminal_sandbox`; `sql_schema` key defined for Kevin's `sqlite_master` work.
 5. ✅ Terminal mode in `RelevantStateExecutor` and a real-bash reference sandbox
    (`src/fuzzytv/terminal/`), covering hits, misses, failed commands and replay.
-6. Integrate Kevin's Docker adapter (must pass `check_terminal_sandbox`) and Etienne's command
-   extensions; one terminal-bench task through all four modes.
+6. Integrate Kevin's Docker adapter (✅ passes `check_terminal_sandbox` and the terminal
+   server integration test) and Etienne's command extensions; one terminal-bench task through
+   all four modes.
 7. Replay and lookup overhead on real terminal runs.
 8. Fork `tvcache-rust` and `tvclient` on GitHub and re-point the submodules (README); upstream PR.
+
+## Next steps for Kevin
+
+1. ✅ SQL canonicalizer (PR #4).
+2. ✅ `sql:schema` key: supported `sqlite_master` reads and DDL invalidation (`fuzzytv.sql`,
+   `state-tracking.md`).
+3. ✅ Docker terminal adapter passing `check_terminal_sandbox` (`fuzzytv.terminal.docker`).
+4. ✅ terminal-bench task selection, verified without caching (`docs/terminal-bench.md`).
+5. Agent rollout traces for Rohan: collector done (`fuzzytv.terminal.rollouts`, tested with a stub
+   model). Run it with a vLLM endpoint on a Linux Docker host (`docs/terminal-bench.md`).

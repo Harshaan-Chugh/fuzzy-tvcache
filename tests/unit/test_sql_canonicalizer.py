@@ -6,8 +6,9 @@ from types import SimpleNamespace
 
 import pytest
 
-from fuzzytv.interfaces import CallContext, sql_table
+from fuzzytv.interfaces import CallContext, sql_schema, sql_table
 from fuzzytv.sql import SqlCanonicalizer
+from fuzzytv.state.tracker import StateTracker
 
 CTX = CallContext(cwd="/app", database="main")
 
@@ -37,9 +38,9 @@ def test_join_reads_both_tables():
     assert a.reads == {T("a"), T("b")} and a.fuzzy_eligible
 
 
-def test_alter_writes_table_only():
+def test_alter_writes_table_and_schema():
     a = analyze("ALTER TABLE users ADD c INT")
-    assert a.canonical and not a.reads and a.writes == {T("users")}
+    assert a.canonical and not a.reads and a.writes == {T("users"), sql_schema("main")}
 
 
 @pytest.mark.parametrize("sql,reads,writes", [
@@ -57,7 +58,11 @@ def test_alter_writes_table_only():
 ])
 def test_dependencies(sql, reads, writes):
     a = analyze(sql)
-    assert (a.reads, a.writes) == ({T(n) for n in reads}, {T(n) for n in writes})
+    if sql.startswith(("CREATE", "DROP", "ALTER")):  # every DDL statement changes sqlite_master
+        writes = {*map(T, writes), sql_schema("main")}
+    else:
+        writes = {T(n) for n in writes}
+    assert (a.reads, a.writes) == ({T(n) for n in reads}, writes)
     assert not a.reads_unknown and not a.writes_unknown
 
 
@@ -222,3 +227,88 @@ def test_cte_labels_reaching_output_keep_statement_verbatim():
     b = canon.analyze({"sql": "WITH c AS (SELECT count(*) FROM t) SELECT * FROM c"}, ctx)
     assert a.canonical != b.canonical
     assert a.reads == b.reads == {"sql:table:main.t"}
+
+
+# --- Schema catalog (sqlite_master) reads -------------------------------------------
+
+SCHEMA_READS = [
+    "SELECT name FROM sqlite_master WHERE type='table' ORDER BY name",
+    "select name from SQLITE_MASTER where type = 'table' order by name",
+    "SELECT m.name, m.tbl_name FROM sqlite_master AS m WHERE m.type = 'index'",
+    "SELECT sql FROM sqlite_schema WHERE name = 'users'",
+    "SELECT count(*) FROM sqlite_master",
+    "SELECT type, name FROM main.sqlite_master",
+]
+
+
+@pytest.mark.parametrize("sql", SCHEMA_READS)
+def test_schema_catalog_read_is_eligible(sql):
+    a = analyze(sql)
+    assert a.reads == {sql_schema("main")} and not a.writes and a.fuzzy_eligible
+
+
+def test_schema_catalog_spellings_share_a_key():
+    assert analyze(SCHEMA_READS[0]).canonical == analyze(SCHEMA_READS[1]).canonical
+
+
+@pytest.mark.parametrize("sql,reason", [
+    ("SELECT * FROM sqlite_master", "rootpage"),
+    ("SELECT rootpage FROM sqlite_master", "rootpage"),
+    ("SELECT name FROM sqlite_master JOIN users ON 1", "catalog joined"),
+    ("SELECT name FROM temp.sqlite_master", "qualified"),
+    ("SELECT name FROM sqlite_temp_master", "system table"),
+    ("SELECT name FROM sqlite_sequence", "system table"),
+    ("SELECT x FROM (SELECT name AS x FROM sqlite_master)", "system table column"),
+])
+def test_unsupported_catalog_reads_stay_unknown(sql, reason):
+    a = analyze(sql)
+    assert a.reads_unknown and not a.writes_unknown and not a.fuzzy_eligible
+    assert reason in a.reason
+
+
+def test_schema_read_needs_a_database():
+    assert not analyze(SCHEMA_READS[0], CallContext()).fuzzy_eligible
+
+
+def test_ddl_keeps_its_spelling():
+    """sqlite_master stores names and statement text as typed."""
+    assert analyze("create table Users(a)").canonical != analyze("CREATE TABLE users (a)").canonical
+
+
+def test_schema_reads_have_no_false_hits_against_sqlite():
+    """Rollouts with equal fuzzy keys for a catalog read see identical catalog output."""
+    histories = [
+        [],
+        ["INSERT INTO users VALUES (1, 'a')"],
+        ["UPDATE users SET name = 'b'", "DELETE FROM users"],
+        ["CREATE TABLE t (a)"],
+        ["create table t(a)"],
+        ["CREATE TABLE T (a)"],
+        # Data pages shift the new table's rootpage, which is why rootpage is unsupported.
+        ["INSERT INTO users VALUES " + ", ".join(f"({i}, '{'x' * 500}')" for i in range(50)),
+         "CREATE TABLE t (a)"],
+        ["CREATE TABLE t (a)", "CREATE INDEX ti ON t(a)"],
+        ["CREATE TABLE t (a)", "DROP TABLE t"],
+        ["CREATE TABLE t (a)", "ALTER TABLE t ADD b INT"],
+        ["ALTER TABLE users RENAME TO people"],
+        ["CREATE TABLE IF NOT EXISTS users (x)"],
+    ]
+    seen: dict[tuple[str, str], tuple[str, list[str]]] = {}
+    hits = 0
+    for history in histories:
+        conn = sqlite3.connect(":memory:", isolation_level=None)
+        conn.execute("CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT)")
+        tracker = StateTracker("task")
+        for sql in history:
+            conn.execute(sql)
+            tracker.observe(analyze(sql))
+        for query in SCHEMA_READS:
+            cursor = conn.execute(query)
+            output = json.dumps([[d[0] for d in cursor.description], cursor.fetchall()])
+            key = tracker.fuzzy_key(analyze(query))
+            assert key is not None
+            if (key, query) in seen:
+                hits += 1
+                assert seen[key, query][0] == output, (query, history, seen[key, query][1])
+            seen.setdefault((key, query), (output, history))
+    assert hits > 0  # DML-only histories must share the initial schema's keys
