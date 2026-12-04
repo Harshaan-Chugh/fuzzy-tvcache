@@ -193,3 +193,58 @@ def test_openai_chat_sends_the_rollout_seed(monkeypatch):
     asyncio.run(chat([{"role": "user", "content": "hi"}]))
     asyncio.run(chat([{"role": "user", "content": "hi"}], seed=12))
     assert "seed" not in bodies[0] and bodies[1]["seed"] == 12
+
+
+def terminus(*keystrokes: str, complete: bool = False) -> str:
+    return "Sure.\n" + json.dumps({
+        "analysis": "a", "plan": "p",
+        "commands": [{"keystrokes": k, "duration": 0.1} for k in keystrokes],
+        "task_complete": complete,
+    })
+
+
+def test_parse_terminus_keystrokes():
+    turn = rollouts.parse_terminus(terminus(
+        "ls -la\n", "cd sub\ncat a.txt\n", "cat <<EOF > f\nhi\nEOF\n",
+        "for f in *; do echo $f\ndone\n", "vim", "C-c", "echo ", "done\n", "typed only",
+    ))
+    assert turn.commands == [
+        "ls -la", "cd sub", "cat a.txt", "cat <<EOF > f\nhi\nEOF",
+        "for f in *; do echo $f\ndone", "echo done",
+    ]
+    assert not turn.complete and turn.error is None
+    assert rollouts.parse_terminus(terminus(complete=True)).complete
+    assert rollouts.parse_terminus("no json here").error
+    assert rollouts.parse_terminus('{"commands": "ls"}').error
+
+
+async def test_terminus_rollout_runs_each_command_and_confirms(tmp_path, monkeypatch):
+    task = make_task(tmp_path)
+
+    async def fake_build(task_dir):
+        return "img"
+
+    async def fake_tests(sandbox, task_dir, timeout):
+        return True, "passed"
+
+    monkeypatch.setattr(rollouts, "build_task_image", fake_build)
+    monkeypatch.setattr(rollouts, "run_tests", fake_tests)
+    FakeSandbox.log = []
+    chat, seen = scripted([
+        terminus("cd /app/sub\n", "ls\n"),
+        "oops, not json",
+        terminus("echo hi > hello.txt\n", complete=True),
+        terminus("cat hello.txt\n"),  # not confirmed: keep going
+        terminus(complete=True),
+        terminus(complete=True),
+    ])
+    [r], _ = await rollouts.collect([task], chat, samples=1, agent="terminus",
+                                    sandbox_class_for=lambda image: FakeSandbox)
+    assert r.stop_reason == "done" and r.turns == 6 and r.reward == 1.0
+    assert r.calls == [("cd /app/sub", "/app"), ("ls", "/app/sub"),
+                       ("echo hi > hello.txt", "/app/sub"), ("cat hello.txt", "/app/sub")]
+    assert seen[0][0]["content"] == rollouts.TERMINUS_SYSTEM
+    assert seen[1][-1]["content"] == "/app$ cd /app/sub\nran cd /app/sub\n/app/sub$ ls\nran ls\n"
+    assert seen[2][-1]["content"].startswith("Previous response had parsing errors")
+    assert seen[3][-1]["content"].startswith("Current terminal state:")
+    assert "Are you sure" in seen[5][-1]["content"]

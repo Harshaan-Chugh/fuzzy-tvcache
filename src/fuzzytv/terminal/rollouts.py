@@ -4,10 +4,18 @@
         --base-url http://localhost:8000/v1 --model Qwen/Qwen2.5-Coder-7B-Instruct \\
         --samples 5 --passes 1 --out $OUT/tbench.json
 
-The agent is a minimal loop, like `fuzzytv.eval.skyrl_sql`: the model sees the
-task instruction, answers with one ```bash block per turn (or TASK_COMPLETE),
-the command runs in the Docker sandbox, and the observation (exit code, cwd,
-output) goes back as the next user message. When the episode ends the task's
+Two agents (`--agent`):
+
+- `bash` (default): a minimal loop, like `fuzzytv.eval.skyrl_sql`. The model
+  answers with one ```bash block per turn (or TASK_COMPLETE), the command runs in
+  the Docker sandbox, and the observation (exit code, cwd, output) goes back as
+  the next user message.
+- `terminus`: the response format of terminal-bench's Terminus-2 agent, which
+  the TVCache paper used. Each turn is a JSON object with `analysis`, `plan`,
+  `commands` (a list of `{"keystrokes", "duration"}`) and `task_complete`. Each
+  keystroke string that ends in a newline runs as one command; the turn's
+  terminal output goes back as the next user message. Completion must be
+  confirmed on the following turn, as in Terminus-2. When the episode ends the task's
 own tests give the reward. Any OpenAI-compatible endpoint works (e.g.
 `vllm serve`).
 
@@ -20,6 +28,7 @@ import argparse
 import asyncio
 import json
 import re
+import shlex
 import time
 import urllib.request
 from collections.abc import Awaitable, Callable
@@ -60,6 +69,39 @@ Rules:
 - Commands time out after {int(COMMAND_TIMEOUT)} seconds.
 - When the task is fully done, reply with {DONE} and no command."""
 
+TERMINUS_TEMPERATURE = 0.7  # Terminus-2's default
+TERMINUS_MAX_OBSERVATION = 10_000  # Terminus-2 keeps the first and last 5000 bytes
+
+TERMINUS_SYSTEM = f"""You are an AI assistant solving command-line tasks in a Linux environment.
+You will be given a task and the output of your previous commands.
+
+Respond only with a JSON object in this format:
+{{
+  "analysis": "What you see in the terminal output and what still needs to be done.",
+  "plan": "What the next commands will do and why.",
+  "commands": [
+    {{"keystrokes": "ls -la\\n", "duration": 0.1}},
+    {{"keystrokes": "cat notes.txt\\n", "duration": 0.1}}
+  ],
+  "task_complete": false
+}}
+
+- "keystrokes" is sent to the terminal verbatim; end a command with a newline (\\n)
+  to run it. Give each command its own entry.
+- "duration" is how many seconds to wait for it (0.1 for quick commands).
+- Set "task_complete" to true only when the task is fully done.
+- Each command runs in a fresh non-interactive shell: `cd` carries over, but
+  exported variables, `source`, aliases and background jobs do not. Do not start
+  interactive programs (vim, less, nano, prompts). Commands time out after
+  {int(COMMAND_TIMEOUT)} seconds."""
+
+TERMINUS_CONFIRM = (
+    "Current terminal state:\n{state}\n\nAre you sure you want to mark the task as "
+    'complete? If so, include "task_complete": true in your JSON response again.'
+)
+_SPECIAL_KEY = re.compile(r"^(C-[a-z]|M-[a-z]|Escape|Enter|Tab|Up|Down|Left|Right)$")
+_COMPOUND = re.compile(r"(^|[\s;])(if|then|for|while|until|do|case|function)\b|[{(]\s*$")
+
 _BASH_BLOCK = re.compile(r"```(?:bash|sh|shell)?[ \t]*\n(.*?)```", re.S)
 
 Chat = Callable[[list[dict[str, str]]], Awaitable[str]]
@@ -71,6 +113,76 @@ def parse_action(reply: str) -> str | None:
     if block and block.group(1).strip():
         return block.group(1).strip()
     return DONE if DONE in reply else None
+
+
+@dataclass
+class TerminusTurn:
+    commands: list[str]
+    complete: bool
+    error: str | None = None
+
+
+def _split_lines(text: str) -> list[str]:
+    """Run multi-line keystrokes line by line, as typing them into a shell does,
+    unless a line continues onto the next (heredoc, quote, `\\`, compound command)."""
+    lines = [line for line in text.split("\n") if line.strip()]
+    if len(lines) <= 1:
+        return lines
+    for line in lines:
+        stripped = line.rstrip()
+        if ("<<" in line or stripped.endswith(("\\", "|", "&&", "||"))
+                or _COMPOUND.search(stripped)):
+            return [text]
+        try:
+            shlex.split(line)
+        except ValueError:  # an unclosed quote continues on the next line
+            return [text]
+    return lines
+
+
+def parse_terminus(reply: str) -> TerminusTurn:
+    """Commands to run from one Terminus-2 style JSON reply.
+
+    Keystrokes are typed in order; each newline submits what was typed so far.
+    Text left without a newline is never submitted. Control keys (`C-c`, ...)
+    clear the typed text and run nothing, since every command is a fresh shell.
+    """
+    start, end = reply.find("{"), reply.rfind("}")
+    try:
+        data = json.loads(reply[start:end + 1]) if start >= 0 else None
+    except json.JSONDecodeError as error:
+        return TerminusTurn([], False, f"invalid JSON: {error}")
+    if not isinstance(data, dict) or not isinstance(data.get("commands", []), list):
+        return TerminusTurn([], False, "expected a JSON object with a commands list")
+    complete = str(data.get("task_complete", False)).lower() in ("true", "1", "yes")
+    commands: list[str] = []
+    typed = ""
+    for entry in data.get("commands", []):
+        keys = entry.get("keystrokes", "") if isinstance(entry, dict) else ""
+        if not isinstance(keys, str):
+            continue
+        if _SPECIAL_KEY.match(keys.strip()):
+            typed = ""
+            continue
+        typed += keys
+        if typed.endswith("\n"):
+            commands += [c.strip() for c in _split_lines(typed[:-1])]
+            typed = ""
+    return TerminusTurn([c for c in commands if c], complete)
+
+
+def terminal_output(cwd: str | None, command: str, value: str) -> str:
+    """One command as a terminal shows it: prompt (cwd before), command, output."""
+    result = decode_result(value)
+    return f"{cwd}$ {command}\n" + (f"{value}\n" if result is None else result.output)
+
+
+def limit_output(text: str, limit: int = TERMINUS_MAX_OBSERVATION) -> str:
+    if len(text) <= limit:
+        return text
+    half = limit // 2
+    return (f"{text[:half]}\n[... output limited to {limit} bytes; "
+            f"{len(text) - limit} interior bytes omitted ...]\n{text[-half:]}")
 
 
 def observation(value: str) -> str:
@@ -132,7 +244,7 @@ class Rollout:
 
 async def run_rollout(
     task_dir: Path, sandbox_class: type, chat: Chat, rollout: Rollout, *,
-    max_turns: int = MAX_TURNS,
+    max_turns: int = MAX_TURNS, agent: str = "bash",
 ) -> Rollout:
     start = time.perf_counter()
     sandbox = sandbox_class(task_name=task_dir.name)
@@ -140,10 +252,11 @@ async def run_rollout(
     try:
         rollout.workdir = sandbox.cwd
         rollout.messages = [
-            {"role": "system", "content": SYSTEM},
+            {"role": "system", "content": TERMINUS_SYSTEM if agent == "terminus" else SYSTEM},
             {"role": "user", "content":
                 f"Task:\n{task_instruction(task_dir)}\n\nCurrent directory: {sandbox.cwd}"},
         ]
+        confirming = False
         while True:
             if rollout.turns >= max_turns:
                 rollout.stop_reason = "max_turns"
@@ -156,6 +269,27 @@ async def run_rollout(
                 break
             rollout.turns += 1
             rollout.messages.append({"role": "assistant", "content": reply})
+            if agent == "terminus":
+                turn = parse_terminus(reply)
+                if turn.complete and confirming:
+                    rollout.stop_reason = "done"
+                    break
+                confirming = False
+                screen = ""
+                for command in turn.commands:
+                    cwd = sandbox.cwd
+                    rollout.calls.append((command, cwd))
+                    screen += terminal_output(cwd, command, await sandbox.execute(BashCall(command)))
+                if turn.error:
+                    feedback = (f"Previous response had parsing errors:\nERROR: {turn.error}"
+                                "\n\nPlease fix these issues and provide a proper JSON response.")
+                elif turn.complete:
+                    confirming = True
+                    feedback = TERMINUS_CONFIRM.format(state=limit_output(screen) or "(no new output)")
+                else:
+                    feedback = limit_output(screen) or f"{sandbox.cwd}$ "
+                rollout.messages.append({"role": "user", "content": feedback})
+                continue
             action = parse_action(reply)
             if action == DONE:
                 rollout.stop_reason = "done"
@@ -179,6 +313,7 @@ async def run_rollout(
 async def collect(
     task_dirs: list[Path], chat: Chat, *, samples: int = 5, passes: int = 1,
     concurrency: int = 4, max_turns: int = MAX_TURNS, seed: int | None = None,
+    agent: str = "bash",
     sandbox_class_for: Callable[[str], type] | None = None,
     on_done: Callable[[Rollout], None] | None = None,
 ) -> tuple[list[Rollout], dict[str, str]]:
@@ -210,7 +345,8 @@ async def collect(
     async def one(task_dir: Path, sandbox_class: type, rollout: Rollout) -> Rollout:
         async with limit:
             try:
-                await run_rollout(task_dir, sandbox_class, chat, rollout, max_turns=max_turns)
+                await run_rollout(task_dir, sandbox_class, chat, rollout,
+                                  max_turns=max_turns, agent=agent)
             except Exception as error:  # docker failure: keep the rest of the batch
                 rollout.stop_reason = f"sandbox error: {error}"[:300]
         if on_done:
@@ -251,10 +387,17 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--max-turns", type=int, default=MAX_TURNS)
     parser.add_argument("--concurrency", type=int, default=4)
     parser.add_argument("--seed", type=int, default=0)
+    parser.add_argument("--agent", choices=["bash", "terminus"], default="bash",
+                        help="response format: one ```bash block, or Terminus-2 JSON")
+    parser.add_argument("--temperature", type=float, default=None,
+                        help=f"default {TEMPERATURE} (bash) or {TERMINUS_TEMPERATURE} (terminus)")
     parser.add_argument("--out", type=Path, required=True)
     args = parser.parse_args(argv)
+    if args.temperature is None:
+        args.temperature = TERMINUS_TEMPERATURE if args.agent == "terminus" else TEMPERATURE
 
-    chat = openai_chat(args.base_url, args.model, api_key=args.api_key)
+    chat = openai_chat(args.base_url, args.model, api_key=args.api_key,
+                       temperature=args.temperature)
 
     def progress(r: Rollout) -> None:
         print(json.dumps({"task": r.task, "sample": r.sample, "pass": r.pass_index,
@@ -265,11 +408,11 @@ def main(argv: list[str] | None = None) -> None:
     rollouts, images = asyncio.run(collect(
         args.task_dirs, chat, samples=args.samples, passes=args.passes,
         concurrency=args.concurrency, max_turns=args.max_turns, seed=args.seed,
-        on_done=progress,
+        agent=args.agent, on_done=progress,
     ))
     params = {"model": args.model, "samples": args.samples, "passes": args.passes,
-              "max_turns": args.max_turns, "temperature": TEMPERATURE, "top_p": TOP_P,
-              "seed": args.seed, "will_mutate_state": True}
+              "max_turns": args.max_turns, "temperature": args.temperature, "top_p": TOP_P,
+              "seed": args.seed, "agent": args.agent, "will_mutate_state": True}
     to_workload(args.out.stem, rollouts, images, params).save(args.out)
     with open(str(args.out) + ".rollouts.jsonl", "w") as handle:
         for r in rollouts:

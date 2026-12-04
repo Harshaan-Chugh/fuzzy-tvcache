@@ -108,6 +108,23 @@ python -m fuzzytv.terminal.rollouts $SCRATCH/cm/tasks_easy_network_skip/{hello-w
     --samples 5 --passes 1 --concurrency 4 --out $OUT/tbench-qwen7b.json
 ```
 
+`--agent terminus` uses the response format of terminal-bench's Terminus-2 agent, which the
+TVCache paper used: each turn is a JSON object with `analysis`, `plan`, `commands` (a list of
+`{"keystrokes", "duration"}`) and `task_complete`. Keystrokes are typed in order and each newline
+submits a command, which runs as one call; multi-line keystrokes run line by line unless a line
+continues (heredoc, open quote, `\`, compound command). Control keys such as `C-c` clear the typed
+text. The model sees the turn's output as a terminal shows it (`cwd$ command`, then output, cut to
+10000 bytes), and must confirm `task_complete` on the next turn. Default temperature 0.7, as in
+Terminus-2. Paper setup (TVCache, Table 1): Qwen3-4B-Instruct-2507, 8 rollouts per task, all
+easy tasks; it reports a 20.2% exact hit rate there.
+
+```bash
+vllm serve Qwen/Qwen3-4B-Instruct-2507 --port 8000 --max-model-len 32768 &
+python -m fuzzytv.terminal.rollouts $SCRATCH/cm/tasks_easy_network_skip/*/ \
+    --agent terminus --base-url http://localhost:8000/v1 --model Qwen/Qwen3-4B-Instruct-2507 \
+    --samples 8 --passes 1 --concurrency 8 --out $OUT/tbench-terminus-qwen3-4b.json
+```
+
 It produces two files:
 
 - `tbench-qwen7b.json` is a `Workload` of kind `terminal-bench`. It has one task per
