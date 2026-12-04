@@ -51,6 +51,14 @@ def fake_terminal_factory(initial_state: dict, counters: SandboxCounters) -> typ
             if tool_call.to_dict()["command"] == "cat /app/stamp":  # differs per container,
                 # like the `..` mtime in `ls -la`
                 return encode_result(CommandResult(f"{self.env_id}\n", 0, state.cwd))
+            if tool_call.to_dict()["command"] == "ls -la":  # only the times differ
+                minute = int(self.env_id.split("-")[1]) % 60
+                return encode_result(CommandResult(
+                    "total 8\n"
+                    f"drwxr-xr-x 1 root root 4096 Dec  3 10:{minute:02d} .\n"
+                    f"drwxr-xr-x 1 root root 4096 Dec  3 10:{minute:02d} ..\n"
+                    "-rw-r--r-- 1 root root    4 Nov 30  2025 a.txt\n",
+                    0, state.cwd))
             code, _, output = run_shell(state, tool_call.to_dict()["command"]).partition("\n")
             return encode_result(CommandResult(output, int(code[5:]), state.cwd))
 
@@ -163,3 +171,17 @@ async def test_replay_divergence_turns_fuzzy_off_for_that_rollout_only() -> None
     # an unaffected rollout still reuses
     assert sources[6] == "fuzzy"
     assert s["leaked_sandboxes"] == 0
+
+
+async def test_ls_long_timestamps_do_not_count_as_replay_divergence() -> None:
+    w = workload([
+        ["ls -la", "cat a.txt"],
+        ["ls -la", "echo x > notes.txt", "cat a.txt"],  # replays `ls -la` in a new container
+    ])
+    result = await run_mode(w, Mode.parse("relevant_state:real"), FAST)
+    s = summarize(result, w, FAST)
+    assert [r.source for r in result.records] == [
+        "execute", "execute", "exact", "execute", "fuzzy"
+    ]
+    assert s["false_fuzzy_hits"] == 0
+    assert not any("diverged" in reason for reason in result.reasons)

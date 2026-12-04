@@ -337,3 +337,23 @@ def test_secondary_namespaces_include_task_initial_state_and_policy() -> None:
         namespace(RESERVED_PREFIX + "task", "initial", "policy")
     with pytest.raises(ValueError):
         CacheScope("", "policy")
+
+
+def test_replay_digest_ignores_only_ls_long_times() -> None:
+    from fuzzytv.cache.executor import replay_digest
+    from fuzzytv.interfaces import CommandResult, encode_result
+
+    def digest(output: str, code: int = 0) -> bytes | None:
+        return replay_digest(encode_result(CommandResult(output, code, "/app")))
+
+    a = "drwxr-xr-x 1 root root 4096 Dec  3 10:01 ..\n-rw-r--r-- 1 root root 4 Nov 30  2025 a\n"
+    b = "drwxr-xr-x 1 root root 4096 Dec  4 23:59 ..\n-rw-r--r-- 1 root root 4 Jan  1 09:00 a\n"
+    assert digest(a) == digest(b)
+    iso = "-rw-r--r-- 1 root root 4 2025-12-03 10:01:02.123456789 +0000 a\n"
+    assert digest(iso) == digest(iso.replace("10:01:02.123456789", "11:00:00.000000000"))
+    assert digest(a) != digest(a.replace("4096", "4097"))  # size still counts
+    assert digest(a) != digest(a.replace(" a\n", " b\n"))  # names still count
+    assert digest(a) != digest(a.replace("-rw-r--r--", "-rwxr-xr-x"))  # mode still counts
+    assert digest(a) != digest(a, code=1)
+    assert digest("built at 10:01\n") != digest("built at 10:02\n")  # not ls output
+    assert replay_digest("not an encoded result") is None

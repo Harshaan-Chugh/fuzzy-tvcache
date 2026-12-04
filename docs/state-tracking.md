@@ -258,7 +258,13 @@ tests it. Each rule below says what the executor does and why the resulting fuzz
    execution of the exact-tree path, so upstream may keep and cache it, and later replays are
    not checked. It no longer aborts the rollout: in terminal-bench, `ls -la` output differs
    across containers (the `..` mtime is the container's creation time), and aborting ended
-   whole eval runs. Repeated identical command
+   whole eval runs. The digest ignores the timestamp column of `ls -l` lines (GNU default,
+   long-iso and full-iso formats); sizes, modes, owners, link counts and names still count.
+   This is sound because no call the fs canonicalizer can reuse reads a timestamp: `cat`,
+   unflagged `ls`, `echo`, `cd` and `mkdir` print no times, and `ls` with any flag is not
+   analyzed. So time-only drift between the logical and the live sandbox cannot reach an
+   indexed result. A canonicalizer that adds a time-reading command must revisit this.
+   Repeated identical command
    strings retain separate expectations at their separate history positions. Snapshot resume
    selects only the expectations after its resume depth; the current call is not a replay.
    Discontinuous supplied histories already disable fuzzy reuse and have no verified replay

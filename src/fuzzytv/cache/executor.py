@@ -1,6 +1,7 @@
 """Relevant-state reuse with execution and replay delegated to upstream."""
 
 import hashlib
+import re
 from collections import deque
 from collections.abc import Callable
 from dataclasses import replace
@@ -31,6 +32,33 @@ from fuzzytv.interfaces import (
     unknown,
 )
 from fuzzytv.state.tracker import StateTracker
+
+
+# The timestamp column of one `ls -l` line (GNU default, long-iso, full-iso).
+_LS_LONG_TIME = re.compile(
+    r"^([-bcdlps][-rwxsStT]{9}[.+@]?\s+\d+\s+\S+\s+\S+\s+(?:\d+,\s*)?\d+\s+)"
+    r"(?:[A-Z][a-z]{2}\s+\d{1,2}\s+(?:\d{1,2}:\d{2}|\d{4})"
+    r"|\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}(?::\d{2}(?:\.\d+)?\s+[-+]\d{4})?"
+    r"|\d{2}-\d{2}\s+\d{2}:\d{2})"
+    r"(?=\s)",
+    re.MULTILINE,
+)
+
+
+def replay_digest(value: str) -> bytes | None:
+    """Digest of a terminal result for replay checks, ignoring `ls -l` times.
+
+    Timestamps differ between containers (`..` is the container's creation
+    time; replayed writes get new mtimes). No call the fs canonicalizer can
+    reuse reads timestamps (`ls` with any flag is not analyzed), so time-only
+    drift cannot reach an indexed result. docs/state-tracking.md, rule 9.
+    """
+    result = decode_result(value)
+    if result is None:
+        return None
+    output = _LS_LONG_TIME.sub(r"\1<time>", result.output)
+    normalized = encode_result(replace(result, output=output))
+    return hashlib.sha256(normalized.encode("utf-8")).digest()
 
 
 class RelevantStateExecutor(TvcacheToolExecutor):
@@ -110,8 +138,7 @@ class RelevantStateExecutor(TvcacheToolExecutor):
         expected = self._pending_replays.popleft()
         if (
             expected is None
-            or decode_result(value) is None
-            or hashlib.sha256(value.encode("utf-8")).digest() != expected
+            or replay_digest(value) != expected
         ):
             # The live sandbox no longer matches what this rollout observed
             # (e.g. `ls -l` timestamps differ per container). It is still a
@@ -247,10 +274,7 @@ class RelevantStateExecutor(TvcacheToolExecutor):
                 self.tracker.observe(analysis)
             self._history = signatures
             if self.command_results:
-                digest = (
-                    hashlib.sha256(value.encode("utf-8")).digest()
-                    if decode_result(value) is not None else None
-                )
+                digest = replay_digest(value)
                 if not history_matches:
                     self._result_digests = [None] * (len(signatures) - 1)
                 self._result_digests.append(digest)
