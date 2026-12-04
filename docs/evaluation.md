@@ -388,3 +388,30 @@ keystroke batches, 8 rollouts per prompt and more tasks; with 5 samples of a 7B 
 whole scripts, siblings rarely repeat a command verbatim. 17 of the 20 exact hits are one
 `processing-pipeline` rollout repeating a sibling's first 14 commands; the other 3 are
 `hello-world`'s single command.
+
+### terminal-bench, Terminus-2 with Qwen3-4B (2026-12-04)
+
+The paper's setup (`docs/terminal-bench.md`, Terminus mode): Qwen3-4B-Instruct-2507, 8 samples,
+temperature 0.7, the easy tasks that built (40 of 51). 320 rollouts, 8,142 commands, 18 solved.
+The Docker replay of all four modes is running. Offline simulation with the real canonicalizer
+and state rules (`python -m fuzzytv.eval.ceiling`; on the 7B trace above it reproduces the
+replay exactly):
+
+| | share of calls |
+|---|---|
+| exact (TVCache) | 4.4% (362) |
+| relevant_state:real | 4.7% (+22 fuzzy) |
+| unsafe bound: unknown writes ignored | 7.1% (+216) |
+| same command and cwd seen before in the task, any state | 76.2% |
+
+250 of 320 rollouts run an unknown write (105 as their first command, half by their second); the
+first one is usually `python3`, `echo`/`cat` heredocs into files, `sed -i`, `sudo`, `pip`, `git`.
+The 76% of repeated commands are mostly `move N/S/E/W` in a maze game, `apt update`,
+`conda create`, `tar -xzf`, `hdfs namenode -format`: their output depends on state outside any
+parser's model, so no correct cache can reuse them. Exact reuse is also far below the paper's
+20.2%: Qwen3-4B's sampled histories rarely match a sibling's verbatim.
+
+The first replay attempt of the `relevant_state` modes aborted: replaying `ls -la` in a new
+container changes the `..` mtime (the container's creation time), and a replay mismatch raised.
+Now a mismatch turns fuzzy reuse off for that rollout only, and `ls -l` timestamps are ignored in
+the check (`state-tracking.md`, rule 9).
