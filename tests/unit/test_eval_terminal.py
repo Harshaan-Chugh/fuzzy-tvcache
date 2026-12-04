@@ -48,6 +48,9 @@ def fake_terminal_factory(initial_state: dict, counters: SandboxCounters) -> typ
 
         async def execute(self, tool_call) -> str:
             state = states[self.env_id]
+            if tool_call.to_dict()["command"] == "cat /app/stamp":  # differs per container,
+                # like the `..` mtime in `ls -la`
+                return encode_result(CommandResult(f"{self.env_id}\n", 0, state.cwd))
             code, _, output = run_shell(state, tool_call.to_dict()["command"]).partition("\n")
             return encode_result(CommandResult(output, int(code[5:]), state.cwd))
 
@@ -135,3 +138,28 @@ async def test_snapshots_are_removed_after_each_task() -> None:
     assert s["sandbox_forks"] > 0 and s["false_fuzzy_hits"] == 0
     assert not result.counters.cleanup
     assert all(not cls.leftover_snapshots for cls in made)
+
+
+async def test_replay_divergence_turns_fuzzy_off_for_that_rollout_only() -> None:
+    # Rollout 2 gets an exact hit on a read whose output, then must replay it in a new
+    # differs per container, then replays it in a new one to run the write.
+    w = workload([
+        ["cat /app/stamp", "cat a.txt"],
+        ["cat /app/stamp", "echo x > notes.txt", "cat a.txt"],
+        ["echo y > notes.txt", "cat a.txt"],
+    ])
+    result = await run_mode(w, Mode.parse("relevant_state:real"), FAST)
+    s = summarize(result, w, FAST)
+    assert s["calls"] == w.total_calls == s["validated_calls"]
+    assert s["false_fuzzy_hits"] == 0
+    sources = [r.source for r in result.records]
+    # the only wrong hit is the exact hit on the stamp read itself (noise, as in exact mode)
+    wrong = [(r.rollout, r.step) for r in result.records
+             if r.source == "exact" and not r.matched]
+    assert wrong == [(1, 0)] and s["false_exact_hits"] == 1
+    # rollout 2's `cat a.txt` would be a fuzzy hit without the divergence
+    assert sources[4] == "execute"
+    assert any("diverged" in reason for reason in result.reasons)
+    # an unaffected rollout still reuses
+    assert sources[6] == "fuzzy"
+    assert s["leaked_sandboxes"] == 0

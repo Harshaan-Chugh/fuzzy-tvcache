@@ -253,8 +253,12 @@ tests it. Each rule below says what the executor does and why the resulting fuzz
    call retains a SHA-256 digest of its encoded result, covering output, exit status and cwd.
    When upstream physically replays a stateful suffix, each result is compared with that
    occurrence's digest before upstream can insert it or execute the next call. A changed result,
-   or replay of a previously uninterpretable result, disables fuzzy reuse and raises
-   `RuntimeError`. Upstream then discards the uncertain environment. Repeated identical command
+   or replay of a previously uninterpretable result, disables fuzzy reuse for the rest of the
+   rollout, which then behaves like upstream exact mode: the replayed environment is a real
+   execution of the exact-tree path, so upstream may keep and cache it, and later replays are
+   not checked. It no longer aborts the rollout: in terminal-bench, `ls -la` output differs
+   across containers (the `..` mtime is the container's creation time), and aborting ended
+   whole eval runs. Repeated identical command
    strings retain separate expectations at their separate history positions. Snapshot resume
    selects only the expectations after its resume depth; the current call is not a replay.
    Discontinuous supplied histories already disable fuzzy reuse and have no verified replay

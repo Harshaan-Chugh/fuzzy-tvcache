@@ -113,10 +113,13 @@ class RelevantStateExecutor(TvcacheToolExecutor):
             or decode_result(value) is None
             or hashlib.sha256(value.encode("utf-8")).digest() != expected
         ):
+            # The live sandbox no longer matches what this rollout observed
+            # (e.g. `ls -l` timestamps differ per container). It is still a
+            # real execution of the exact-tree path, so the rest of the
+            # rollout degrades to upstream exact behavior: fuzzy reuse is off
+            # for good and later replays are not checked against it.
             self._disable("terminal replay diverged from the observed logical result")
-            # Raised before upstream inserts this replay result or executes
-            # anything after it. Upstream discards the uncertain environment.
-            raise RuntimeError("terminal replay diverged; rollout execution aborted")
+            self._pending_replays.clear()
 
     async def _execute_and_insert(
         self, environment: Sandbox, path: list[str],
@@ -190,7 +193,12 @@ class RelevantStateExecutor(TvcacheToolExecutor):
                     for index, (_, mutating) in enumerate(signatures[:-1])
                     if mutating
                 ]
-                if self.command_results and history_matches else None
+                if (
+                    self.command_results
+                    and history_matches
+                    and not self.tracker.fuzzy_disabled
+                )
+                else None
             )
             current = tool_commands[-1]
             try:

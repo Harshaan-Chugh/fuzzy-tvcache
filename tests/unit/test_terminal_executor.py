@@ -251,11 +251,11 @@ async def test_uninterpretable_index_entry_is_a_miss(terminal: SimpleNamespace) 
     CommandResult("", 0, "/app/sub"),
     CommandResult("unexpected output", 0, "/app"),
 ])
-async def test_divergent_replay_aborts_before_cache_insertion(
+async def test_divergent_replay_degrades_the_rollout_to_exact(
     terminal: SimpleNamespace, bad_result: CommandResult,
 ) -> None:
     write = BashCall("echo hello > config.json")
-    seed = await terminal.rollout([write.command])
+    await terminal.rollout([write.command])
 
     class DivergentSandbox(terminal.sandbox):
         async def execute(self, call: BashCall) -> str:
@@ -266,13 +266,10 @@ async def test_divergent_replay_aborts_before_cache_insertion(
     async with terminal.make_executor(sandbox=DivergentSandbox) as executor:
         await executor.lookup_or_execute([write])
         assert executor.last_decision.source == "exact"
-        with pytest.raises(RuntimeError, match="terminal replay"):
-            await executor.lookup_or_execute([write, BashCall("cat ./config.json")])
+        await executor.lookup_or_execute([write, BashCall("cat ./config.json")])
+        assert executor.last_decision.source == "execute"
+        assert "diverged" in executor.tracker.disabled_reason
         assert executor.tracker.fuzzy_disabled
-        assert executor.rollout_sandbox is None
-        assert executor.sandbox_history == []
-        exact = terminal.cache.entries[("task", (write.serialize(),))][0]
-        assert decode_result(exact) == seed.results[0]
         assert not any(
             namespace == executor.index.namespace
             for namespace, path in terminal.cache.entries
