@@ -350,4 +350,41 @@ Notes from SkyRL's code that matter for caching:
   value is therefore not call-local unless the integration extracts per-command output. This
   confirms the risk in `docs/architecture.md`.
 - **Docker is required.** Tasks need Docker Compose, which Perlmutter compute nodes lack (the
-  paper used its own servers). Collection needs a Linux host with Docker and is not started.
+  paper used its own servers). Collection and replay therefore ran on a Linux Docker host (below).
+
+### terminal-bench agent rollouts (2026-12-03)
+
+Kevin's Docker sandbox and agent loop (`docs/terminal-bench.md`): Qwen2.5-Coder-7B-Instruct, the
+11 selected easy tasks × 5 samples, temperature 0.6, up to 30 turns, one bash command per turn.
+55 rollouts, 313 commands, 7 solved (hello-world 5, recover-obfuscated-files 2). 54 of 55
+rollouts are distinct. (The first collection sent one seed with every request and produced
+1–2 distinct rollouts per task; it is discarded.) Replay on the same host: memory backend,
+adaptive snapshots, hints off, every rollout validated against an uncached reference run.
+
+| mode | hit rate | exact hits | fuzzy hits | false / validated fuzzy | physical executions |
+|---|---|---|---|---|---|
+| none | — | — | — | — | 313 |
+| exact (original TVCache) | 6.4% | 20 | 0 | — | 310 |
+| canonical:real | 6.4% | 20 | 0 | — | 310 |
+| **relevant_state:real** | **6.4%** | 20 | **0** | — | 310 |
+| relevant_state:real-loose | 6.7% | 20 | 1 | 0 / 1 | 310 |
+
+**No wrong values.** 0 false exact or fuzzy hits in 1565 validated calls. Every mismatch (11 per
+mode, 16 in `exact`) is an uncached execution of a network command (`apt-get`, `pip`, `curl`)
+whose progress output changes between runs, or a command after an `apt-get` that timed out in one
+run and not the other. These measure environment nondeterminism, not cache errors.
+
+**No fuzzy hits, because this agent writes scripts.** The fs canonicalizer marks 271 of 313
+commands (87%) as unknown writes: multi-line commands (102; heredocs, comments, Python), `chmod`,
+`./script.sh`, globs, `sudo`, redirections on `awk`/`python3`. An unknown write stops fuzzy lookup
+for the rest of the rollout (`state-tracking.md`), and in 48 of 55 rollouts the *first* command is
+one. Only 3 analyzable reads ever happen while fuzzy lookup is on. Splitting multi-line commands
+into lines would not help: none of the 102 has every line analyzable. Analysis cost 25 µs per
+call and changed no execution count, so on this workload the layer is safe and free but adds
+nothing.
+
+**Exact TVCache is also low** (6.4% vs. the paper's 14–25%). The paper used Terminus-2
+keystroke batches, 8 rollouts per prompt and more tasks; with 5 samples of a 7B model writing
+whole scripts, siblings rarely repeat a command verbatim. 17 of the 20 exact hits are one
+`processing-pipeline` rollout repeating a sibling's first 14 commands; the other 3 are
+`hello-world`'s single command.
