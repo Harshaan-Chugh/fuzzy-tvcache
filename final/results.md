@@ -45,10 +45,11 @@ Real agent rollouts:
 | workload | calls | exact | ours | wrong | source |
 |---|---|---|---|---|---|
 | SkyRL-SQL, Qwen2.5-Coder-7B, 20 questions × 5 (pilot) | 334 | 33.2% | 34.4% | 0 | container-free replay |
-| terminal-bench, Qwen2.5-Coder-7B bash agent | 313 | 6.4% | 6.4% | 0 / 1,565 validated | Docker replay |
-| terminal-bench, Qwen3-4B Terminus-2 | 8,142 | 4.4% | 4.7% | 0 / 23 fuzzy | Docker replay |
+| terminal-bench, Qwen2.5-Coder-7B bash agent | 313 | 6.4% | 6.4% | 0 / 1,565 validated | Docker replay (Linux host) |
+| terminal-bench, Qwen3-4B Terminus-2 | 8,142 | 4.4% | 4.7% | 0 / 23 fuzzy | Docker replay (Linux host) |
 
-Qwen3-4B Docker replay, all four modes (2026-12-05), every call validated against an uncached run:
+Qwen3-4B Docker replay on Kevin's Linux machine (not Perlmutter, which has no Docker), all four modes
+(2026-12-05), every call validated against an uncached run:
 
 | mode | hit rate | exact hits | fuzzy hits | wrong fuzzy hits | physical executions |
 |---|---|---|---|---|---|
