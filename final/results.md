@@ -20,7 +20,8 @@ on 40 easy tasks (320 rollouts, 8,142 commands).
 The results have two parts. On workloads that interleave reads with unrelated writes, our cache
 reaches 39–45% hit rates against TVCache's 4.5–20% (up to 8.7×) with 0 wrong hits in every run,
 while the same lookup without read tracking returns 18–24% wrong results. On real terminal-bench
-agents the gain is small: TVCache's exact reuse is 4.4% and ours 4.7%. 76% of commands repeat an
+agents the gain is small: TVCache's exact reuse is 4.4% and ours 4.7%, still with 0 wrong hits,
+while without read tracking 10 of 63 fuzzy hits (16%) are wrong. 76% of commands repeat an
 earlier one, but they are mostly installs, scripts and game moves whose output depends on state no
 parser can see, and 250 of 320 rollouts run such a command early, so fuzzy reuse turns off. Even an
 unsafe cache that ignored them would add only 2.7 points. So read tracking is what makes fuzzy reuse
@@ -45,11 +46,24 @@ Real agent rollouts:
 |---|---|---|---|---|---|
 | SkyRL-SQL, Qwen2.5-Coder-7B, 20 questions × 5 (pilot) | 334 | 33.2% | 34.4% | 0 | container-free replay |
 | terminal-bench, Qwen2.5-Coder-7B bash agent | 313 | 6.4% | 6.4% | 0 / 1,565 validated | Docker replay |
-| terminal-bench, Qwen3-4B Terminus-2 | 8,142 | 4.4% | 4.7% | pending | offline simulation |
+| terminal-bench, Qwen3-4B Terminus-2 | 8,142 | 4.4% | 4.7% | 0 / 23 fuzzy | Docker replay |
+
+Qwen3-4B Docker replay, all four modes (2026-12-05), every call validated against an uncached run:
+
+| mode | hit rate | exact hits | fuzzy hits | wrong fuzzy hits | physical executions |
+|---|---|---|---|---|---|
+| exact (TVCache) | 4.4% | 362 | 0 | — | 8,080 |
+| canonical:real | 4.6% | 373 | 0 | — | 8,080 |
+| **ours** (relevant_state:real) | **4.7%** | 359 | 23 | **0 / 23** | 8,079 |
+| ours without read tracking | 5.2% | 357 | 63 | 10 / 63 (16%) | 8,070 |
+
+Without read tracking the wrong hits are real stale reads: for example `cat results.txt` returning
+the file's old contents after `python3 airline_analysis.py` rewrote it. The 9–11 exact hits per mode
+that differ from the uncached run (TVCache's own mode included) are outputs that change between
+runs anyway: `ls -la` timestamps, `pip install` progress, a backgrounded `move` race.
 
 The offline simulation (`python -m fuzzytv.eval.ceiling trace.json`) applies the same canonicalizer
-and state rules without containers. On the 7B trace it gives exactly the measured replay (20 exact
-hits, 0 fuzzy). Qwen3-4B ceiling:
+and state rules without containers; it predicted 362 exact and 22 fuzzy hits. Qwen3-4B ceiling:
 
 | | share of calls |
 |---|---|
@@ -58,5 +72,4 @@ hits, 0 fuzzy). Qwen3-4B ceiling:
 | unsafe bound (unknown writes ignored) | 7.1% |
 | same command in the same directory, any state | 76.2% |
 
-Pending: the Qwen3-4B Docker replay (all four modes, running on Kevin's host) and the full
-SkyRL-SQL replay (Perlmutter job 60910831). Replace the pilot and offline rows when they land.
+Pending: the full SkyRL-SQL replay (Perlmutter job 60910831); replace the pilot row when it lands.

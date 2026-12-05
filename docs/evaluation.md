@@ -393,9 +393,25 @@ whole scripts, siblings rarely repeat a command verbatim. 17 of the 20 exact hit
 
 The paper's setup (`docs/terminal-bench.md`, Terminus mode): Qwen3-4B-Instruct-2507, 8 samples,
 temperature 0.7, the easy tasks that built (40 of 51). 320 rollouts, 8,142 commands, 18 solved.
-The Docker replay of all four modes is running. Offline simulation with the real canonicalizer
-and state rules (`python -m fuzzytv.eval.ceiling`; on the 7B trace above it reproduces the
-replay exactly):
+Docker replay on Kevin's host (2026-12-05; memory backend, adaptive snapshots, hints off, every
+call validated against an uncached reference run; 1.3–1.5 h per mode, four modes in parallel):
+
+| mode | hit rate | exact hits | fuzzy hits | false / validated fuzzy (95% CI) | mismatched executions | physical executions |
+|---|---|---|---|---|---|---|
+| exact (original TVCache) | 4.4% | 362 | 0 | — | 143 | 8080 |
+| canonical:real | 4.6% | 373 | 0 | — | 106 | 8080 |
+| **relevant_state:real** | **4.7%** | 359 | 23 | **0 / 23** (0–14%) | 103 | 8079 |
+| relevant_state:real-loose | 5.2% | 357 | 63 | 10 / 63 (9–27%) | 103 | 8070 |
+
+`real-loose`'s wrong hits are stale reads of files an unanalyzed command rewrote (e.g.
+`cat results.txt` after `python3 airline_analysis.py`, `cat grid_transform.py`, `cat /app/data/*.DAT`).
+False exact hits (9–11 per mode, 11 in `exact` itself) and mismatched executions are run-to-run
+nondeterminism: `ls -la` timestamps, `apt`/`pip`/`wget`/`git` network output, `source`/`export`
+of environment files, and a backgrounded `move N & E & S & W` race. `canonical:real` adds 11 exact
+hits because respelled analyzable commands share a TVCache path.
+
+Offline simulation with the real canonicalizer and state rules (`python -m fuzzytv.eval.ceiling`)
+predicted 362 exact and 22 fuzzy hits:
 
 | | share of calls |
 |---|---|

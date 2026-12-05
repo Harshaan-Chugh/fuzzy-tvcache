@@ -183,27 +183,26 @@
         <span><i style="background:var(--loose)"></i>ours without read tracking</span>
       </div>
       <svg id="false" width="100%" viewBox="0 0 638 204" role="img" aria-label="Wrong fuzzy hits"></svg>
-      <figcaption><b>Figure 3.</b> Wrong fuzzy hits (95% Wilson CIs). Ours is also 0 / 1,670 on a larger shell trace.</figcaption>
+      <figcaption><b>Figure 3.</b> Wrong fuzzy hits (95% Wilson CIs); terminal is a real agent. Ours is also 0 / 1,670 on a larger shell trace.</figcaption>
     </figure>
 
     <section>
       <h2>Real agent rollouts</h2>
       <table>
-        <thead><tr><th>workload</th><th>calls</th><th>exact</th><th>ours</th><th>wrong</th></tr></thead>
+        <thead><tr><th>workload (replayed, all checked)</th><th>calls</th><th>exact</th><th>ours</th><th>wrong</th></tr></thead>
         <tbody>
           <tr><td>SkyRL-SQL [3], 7B, pilot</td><td>334</td><td>33.2%</td><td>34.4%</td><td>0</td></tr>
           <tr><td>terminal-bench, 7B bash</td><td>313</td><td>6.4%</td><td>6.4%</td><td>0</td></tr>
-          <tr><td>terminal-bench, Qwen3-4B*</td><td>8,142</td><td>4.4%</td><td>4.7%</td><td>–</td></tr>
+          <tr><td>terminal-bench, Qwen3-4B</td><td>8,142</td><td>4.4%</td><td>4.7%</td><td>0 / 23</td></tr>
         </tbody>
       </table>
-      <p class="note">*Offline simulation; it matches the 7B replay exactly.</p>
     </section>
 
     <figure>
       <div class="key">
         <span><i style="background:var(--exact)"></i>exact</span>
         <span><i style="background:var(--ours)"></i>ours</span>
-        <span><i style="background:var(--loose)"></i>unsafe bound</span>
+        <span><i style="background:var(--loose)"></i>unsafe bound (offline)</span>
         <span><i style="background:var(--ceiling)"></i>same command, any state</span>
       </div>
       <svg id="limits" width="100%" viewBox="0 0 638 120" role="img" aria-label="Terminal reuse ceiling"></svg>
@@ -214,7 +213,7 @@
     <section>
       <h2>Takeaways</h2>
       <ul>
-        <li><b>Read tracking makes reuse correct:</b> 0 wrong hits vs. 18–24%.</li>
+        <li><b>Read tracking makes reuse correct:</b> 0 wrong vs. 16–24%.</li>
         <li><b>Reads between unrelated writes:</b> up to 8.7× TVCache's hits.</li>
         <li><b>Terminal agents mostly write:</b> small safe gains.</li>
       </ul>
@@ -299,13 +298,13 @@ groups(document.getElementById("hits"), {
   valueLabel: (g, i) => g.values[i].toFixed(1) + "%",
 });
 
-const fh = [[0, 184, 45, 256], [0, 151, 46, 231], [0, 186, 87, 386], [0, 160, 87, 364]];
+const fh = [[0, 184, 45, 256], [0, 151, 46, 231], [0, 186, 87, 386], [0, 160, 87, 364], [0, 23, 10, 63]];
 function wilson(k, n) {
   const z = 1.96, p = k / n, d = 1 + z * z / n, c = p + z * z / (2 * n);
   const m = z * Math.sqrt(p * (1 - p) / n + z * z / (4 * n * n));
   return [100 * Math.max(0, (c - m) / d), 100 * (c + m) / d];
 }
-const labels = [["SQL", "hints off"], ["SQL", "hints on"], ["Shell", "hints off"], ["Shell", "hints on"]];
+const labels = [["SQL", "hints off"], ["SQL", "hints on"], ["Shell", "hints off"], ["Shell", "hints on"], ["Terminal", "Qwen3-4B"]];
 groups(document.getElementById("false"), {
   data: fh.map(([k1, n1, k2, n2], j) => ({
     label: labels[j][0], sub: labels[j][1], counts: [[k1, n1], [k2, n2]],
