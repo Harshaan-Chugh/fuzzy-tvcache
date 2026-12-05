@@ -73,6 +73,12 @@ class RelevantStateExecutor(TvcacheToolExecutor):
     contract makes results call-local, and the executor then tracks the
     logical cwd itself from every returned result, starting at initial_cwd.
     context_provider is optional in this mode and its cwd is ignored.
+
+    reusable_result, for call-local results that are not CommandResults,
+    says which values may be stored under or served from a fuzzy key. Pass it
+    when failures can echo the call's spelling (SQLite errors name aliases as
+    typed): such a value is correct only for the exact text that produced it,
+    which the exact tree still reuses.
     """
 
     def __init__(
@@ -87,6 +93,7 @@ class RelevantStateExecutor(TvcacheToolExecutor):
         call_local_results: bool = False,
         command_results: bool = False,
         initial_cwd: str | None = None,
+        reusable_result: Callable[[str], bool] | None = None,
         host: str = "127.0.0.1",
         port: int = 7878,
         **executor_options: Any,
@@ -116,8 +123,11 @@ class RelevantStateExecutor(TvcacheToolExecutor):
             tool_call_class, task_id, host=host, port=port, **executor_options,
         )
         self._lookup = LookupAdapter(self.client, self.index, self.stats)
+        self.reusable_result = reusable_result
         if command_results:
             self._lookup.accept = self._valid_terminal_entry
+        elif reusable_result is not None:
+            self._lookup.accept = reusable_result
         self.client = self._lookup
 
     def _disable(self, reason: str) -> None:
@@ -265,6 +275,8 @@ class RelevantStateExecutor(TvcacheToolExecutor):
                 self._disable("call returned an execution failure")
             source = self._lookup.source
             stored: str | None = value
+            if self.reusable_result is not None and not self.command_results:
+                stored = value if self.reusable_result(value) else None
             observe = True
             if self.command_results:
                 cwd_known = self.cwd is not None

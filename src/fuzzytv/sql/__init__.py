@@ -17,12 +17,17 @@ allocation, which data writes also change.
 Assumptions (otherwise a fuzzy hit may be stale), see docs/taxonomy.md:
   - The initial database has no views, triggers or cascading foreign keys.
     Creating a view or trigger in-rollout is rejected as unknown.
-  - The tool output does not echo query text inside error messages. Column
-    headers are handled: SQLite labels an unaliased result expression with its
-    text as typed, so that text is kept in the canonical form (`_labels`).
+  - Error results are not reused across spellings: SQLite error messages echo
+    query text (`no such column: T1.x` names the alias as typed), so the cache
+    must only reuse successful results under a canonical key
+    (RelevantStateExecutor's reusable_result). Column headers are handled:
+    SQLite labels an unaliased result expression with its text as typed, so
+    that text is kept in the canonical form (`_labels`).
+  - Statements SQLite's parser rejects are unknown (`_sqlite_syntax_error`).
   - Stored values are never the string 'now' when passed to a date function.
 """
 
+import sqlite3
 from typing import Any
 
 import sqlglot
@@ -72,9 +77,14 @@ class SqlCanonicalizer:
         if len(statements) != 1:
             return unknown("expected exactly one sql statement")
         try:
-            return self._analyze(statements[0], sql, ctx)
+            analysis = self._analyze(statements[0], sql, ctx)
         except Exception as error:  # never raise on odd ASTs; fail closed
             return unknown(f"sql analysis failed: {error}")
+        if self.dialect == "sqlite" and not analysis.writes_unknown:
+            problem = _sqlite_syntax_error(sql)
+            if problem:
+                return unknown(f"sqlite rejects the statement: {problem}")
+        return analysis
 
     def _analyze(self, stmt: exp.Expression, sql: str, ctx: CallContext) -> CallAnalysis:
         if isinstance(stmt, exp.Pragma):
@@ -129,6 +139,32 @@ class SqlCanonicalizer:
         else:
             canonical = _canonical(stmt, self.dialect) + labels
         return CallAnalysis(canonical, reads, writes, reads_unknown=reads_unknown, reason=reason)
+
+
+_SYNTAX_ERRORS = ("syntax error", "unrecognized token", "incomplete input")
+
+
+def _sqlite_syntax_error(sql: str) -> str | None:
+    """SQLite's own parse error for `sql`, or None if SQLite parses it.
+
+    SQLGlot accepts statements SQLite rejects (`... LIMIT 5 ORDER BY x`, a
+    keyword such as `is` used as an alias) and renders them as valid SQL, so a
+    rejected statement could share a canonical form with a valid one. EXPLAIN
+    on an empty in-memory database only compiles: SQLite reports syntax errors
+    while parsing, before name resolution, which here fails with "no such
+    table" for any statement that parsed. No file or sandbox is touched.
+    """
+    connection = sqlite3.connect(":memory:")
+    try:
+        connection.execute("EXPLAIN " + sql)
+    except sqlite3.OperationalError as error:
+        message = str(error)
+        return message if any(s in message for s in _SYNTAX_ERRORS) else None
+    except sqlite3.Error as error:  # e.g. more than one statement
+        return str(error) or type(error).__name__
+    finally:
+        connection.close()
+    return None
 
 
 def _pragma(stmt: exp.Pragma, ctx: CallContext) -> CallAnalysis:

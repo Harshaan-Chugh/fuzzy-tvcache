@@ -333,7 +333,12 @@ async def _run_rollout(
             {"command_results": True,
              "initial_cwd": task.initial_state.get("workdir")
                             or (steps[0].cwd if steps else None)}
-            if terminal else {"context_provider": lambda: current["ctx"]}
+            if terminal else {
+                "context_provider": lambda: current["ctx"],
+                # Errors echo the query's spelling (alias names): reuse
+                # successful results only. docs/state-tracking.md, "SQL results".
+                "reusable_result": lambda value: value.startswith("exit=0\n"),
+            }
         )
         executor: TvcacheToolExecutor = RelevantStateExecutor(
             sandbox_class, EvalCall, task_key,

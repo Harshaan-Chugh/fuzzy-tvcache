@@ -312,3 +312,19 @@ def test_schema_reads_have_no_false_hits_against_sqlite():
                 assert seen[key, query][0] == output, (query, history, seen[key, query][1])
             seen.setdefault((key, query), (output, history))
     assert hits > 0  # DML-only histories must share the initial schema's keys
+
+
+@pytest.mark.parametrize("sql", [
+    "SELECT i.name FROM items i LIMIT 1 ORDER BY i.name",  # SQLGlot reorders the clauses
+    "SELECT is.name FROM items is",  # keyword alias: SQLGlot renames it
+])
+def test_statements_sqlite_rejects_are_unknown(sql):
+    a = analyze(sql)
+    assert a.canonical is None and a.writes_unknown
+    assert "sqlite rejects" in a.reason
+
+
+def test_sqlite_syntax_check_does_not_need_the_schema():
+    # Name errors come after parsing: an unknown table is not a syntax error.
+    a = analyze("SELECT s.name FROM no_such_table s")
+    assert a.canonical is not None

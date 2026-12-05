@@ -150,6 +150,23 @@ Actual bytes/rows hashing may be useful in future validation but is not part of
 this tracker. No dependencies, shared interfaces, canonicalizers, upstream
 submodules, or exact cache behavior are changed by this slice.
 
+### SQL results
+
+Rule 3 (equal canonical strings preserve semantics) holds only for successful results and
+statements SQLite accepts. Found on the full SkyRL-SQL replay (49 wrong fuzzy hits of 3,388,
+all involving errors):
+
+- **Errors echo spelling.** `no such column: T1.program_id` names the alias as typed, so two
+  canonically equal queries that both fail return different text. The executor's
+  `reusable_result` stores and serves only `exit=0` results under a fuzzy key; failures are
+  still reused by the exact tree, where the text is identical.
+- **SQLGlot accepts SQL that SQLite rejects** (`... LIMIT 5 ORDER BY x`, the keyword `is` as an
+  alias) and renders it as valid SQL, so a rejected statement could share a key with a valid
+  one. `SqlCanonicalizer` compiles each statement with `EXPLAIN` on an empty in-memory
+  database (no file or sandbox access; SQLite reports syntax errors before name resolution)
+  and answers unknown on a syntax error. This assumes the sandbox's SQLite accepts the same
+  grammar as the canonicalizer's.
+
 ## Mock demonstration and tests
 
 Run `pytest -q -s tests/unit/test_mock_rollouts.py`, then `pytest -q` for the

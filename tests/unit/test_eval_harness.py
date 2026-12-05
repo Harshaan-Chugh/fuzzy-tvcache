@@ -260,3 +260,26 @@ async def test_rollouts_without_tool_calls_are_skipped(name: str) -> None:
     assert s["calls"] == workload.total_calls
     assert s["validated_calls"] == s["calls"]
     assert s["false_exact_hits"] == s["false_fuzzy_hits"] == 0
+
+
+async def test_real_sql_reuses_only_successful_results_of_valid_sql() -> None:
+    # From the SkyRL-SQL replay: SQLite errors name aliases as typed, and SQLGlot
+    # accepts clause orders SQLite rejects. Neither may cross spellings.
+    from fuzzytv.eval.workloads import Step, Task
+
+    queries = [
+        "SELECT s.nope FROM items s",                            # error: s.nope
+        "SELECT t.nope FROM items AS t",                         # same key, error says t.nope
+        "SELECT i.name FROM items i ORDER BY i.name LIMIT 1",    # valid
+        "SELECT i.name FROM items i LIMIT 1 ORDER BY i.name",    # syntax error in SQLite
+        "SELECT x.name FROM items x ORDER BY x.name LIMIT 1",    # respelled valid: fuzzy hit
+    ]
+    task = Task("t", {"schema_sql": "CREATE TABLE items(name TEXT); INSERT INTO items VALUES ('a');"},
+                [[Step(sql_call(q), None, "main", None, "read")] for q in queries])
+    workload = Workload("errors", "sql", 0, {"will_mutate_state": False}, [task])
+    result = await run_mode(workload, Mode.parse("relevant_state:real"), FAST)
+    s = summarize(result, workload, FAST)
+    assert s["false_fuzzy_hits"] == s["false_exact_hits"] == 0
+    assert [r.source for r in result.records] == [
+        "execute", "execute", "execute", "execute", "fuzzy"
+    ]
