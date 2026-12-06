@@ -34,7 +34,7 @@ from tvclient.sandbox import Sandbox
 from tvclient.tool_call import ToolCall
 
 from fuzzytv.cache.executor import RelevantStateExecutor
-from fuzzytv.eval.canonicalizers import TimedCanonicalizer, make_canonicalizer
+from fuzzytv.eval.canonicalizers import OBSERVED, TimedCanonicalizer, make_canonicalizer
 from fuzzytv.eval.memory_backend import MemoryStore, memory_backend
 from fuzzytv.eval.sandboxes import (
     COMMAND_RESULT_KINDS,
@@ -332,7 +332,8 @@ async def _run_rollout(
         context: dict[str, Any] = (
             {"command_results": True,
              "initial_cwd": task.initial_state.get("workdir")
-                            or (steps[0].cwd if steps else None)}
+                            or (steps[0].cwd if steps else None),
+             "observe_writes": mode.canonicalizer == OBSERVED}
             if terminal else {
                 "context_provider": lambda: current["ctx"],
                 # Errors echo the query's spelling (alias names): reuse

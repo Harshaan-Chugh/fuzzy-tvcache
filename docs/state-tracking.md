@@ -310,3 +310,72 @@ before such state can matter.
 Tests: `tests/unit/test_terminal_executor.py` runs these cases with real bash and
 `FsCanonicalizer`, comparing every value with an uncached reference sandbox.
 `tests/integration/test_terminal_integration.py` does the same against a real server.
+
+## Observed writes
+
+Mode `relevant_state:real-observed` (`RelevantStateExecutor(observe_writes=True)`, terminal mode
+only). Without it, the first command the canonicalizer can't analyze (`pip install`, `python3
+script.py`, `rm`) turns fuzzy reuse off for the rest of the rollout (rule 1 of "Unsafe calls"). With
+it, the sandbox measures what such a command changed, and the tracker gives new versions to exactly
+those components. Reads of anything else keep their keys.
+
+**Measurement** (`DockerSandbox.execute_observed`, pure logic in `fuzzytv.terminal.observe`). Right
+before the command, the sandbox lists every entry of the container's root filesystem with GNU `find
+-xdev`: type, mode, owner, size, inode, ctime and mtime (no contents). It waits 20 ms, runs the
+command, and lists again. An entry that differs between the lists, or exists in only one, changed.
+This finds every write because:
+
+1. The kernel sets an inode's ctime to the current time on every content or metadata change, and
+   no unprivileged call sets it back. The command starts at least one clock tick (≤ 10 ms) after
+   the first listing, so each of its writes gives a ctime that list did not contain. A rename or
+   replace changes the inode or the parent directory's times. A hard-linked file shows the change
+   under every name.
+2. No other process writes during the measurement. `docker top` must show only the container's own
+   init and `sleep` both before the command and after it. A command that leaves a process running
+   is not measured.
+3. Other mounts (`/dev/shm`, the bind-mounted `/etc/hosts`, volumes) are not in the listing. Their
+   mount points are `untracked` (below).
+
+**Versions.** For each changed path, `fs:file:p` gets a version fingerprinting its new state: type,
+mode, owner and, for regular files, the SHA-256 of the contents (hashed in the container: files up to
+1 MiB, 64 MiB per command). `fs:dir:p` gets a version fingerprinting the sorted entry names, which is
+what plain `ls` prints. A deleted path is `absent`. A file too large to hash gets a random state, so
+no other rollout ever shares it. These versions replace lineage for those components (namespace
+`fuzzytv.observed.v1`). Equal fingerprints mean equal state, so two rollouts that reach the same
+files by different commands share keys. A later known write continues lineage from the measured
+version. If the command moved the shell, `fs:cwd` gets the new cwd as its state. The command's exit
+status doesn't matter: whatever it did, including partial effects, was measured.
+
+**What is refused** (the command is treated as unknown, as before, and fuzzy reuse turns off):
+
+- A changed symlink. A read through a symlink names a different path than the one that changed.
+- A changed `cat`, `ls`, `mkdir`, `bash`, `sh`, `dash` or `env` anywhere, any shared library
+  outside `site-packages`/`dist-packages`/`node_modules`, or `/etc/ld.so*`. Reused reads print
+  what those programs print. Python extension modules are not on the loader path.
+- A probe failure: no GNU `find`, a non-root user that can't list everything, a timeout.
+- A sandbox without `execute_observed`.
+
+**Untracked paths.** Every symlink in the after-listing and every other mount point is recorded. Once
+any write has been measured, a read whose path is at or below one of them gets no fuzzy key: `cat
+/lib/x` may read `/usr/lib/x`, which is the path that changed. Reads elsewhere are unaffected.
+Before any measured write, the existing filesystem assumptions apply unchanged.
+
+**The measured sandbox must stay the live one.** A measurement describes one execution. TVCache's
+exact tree assumes that running the same command path again gives the same state, which `pip install`
+does not promise (`.pyc` timestamps, newer releases). So, after a measured write:
+
+- If upstream replaces the live sandbox (fork of a cached snapshot or a fresh replay), fuzzy reuse
+  turns off. That sandbox's files came from another execution.
+- An unanalyzed command served as an exact hit is not executed here, so nothing is measured, and
+  fuzzy reuse turns off.
+- Exact hits are not added to the fuzzy index. Their value may come from a rollout whose measured
+  files differed, and it would be stored under this rollout's versions.
+
+Values this rollout executes on the measured sandbox, and fuzzy hits whose keys match its versions,
+are covered by the argument above. Shell state does not carry between calls (each command is a fresh
+`bash -c`), so files and the cwd are the whole state a later command can see, apart from processes,
+which rule 2 excludes.
+
+Tests: `tests/unit/test_observed_writes.py` covers manifests, refusals, tracker versions, and the eval
+mode end to end with a fake terminal that measures its own state. Every value is validated against
+an uncached run. `tests/integration/test_docker_sandbox.py` runs the probe in a real container.

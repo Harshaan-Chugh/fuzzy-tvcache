@@ -3,7 +3,7 @@
 import hashlib
 import json
 
-from fuzzytv.interfaces import CallAnalysis
+from fuzzytv.interfaces import CWD, CallAnalysis, ObservedWrites
 
 
 def _fingerprint(namespace: str, **payload: object) -> str:
@@ -29,6 +29,9 @@ class StateTracker:
         self.versions: dict[str, str] = {}
         self.fuzzy_disabled = False
         self.disabled_reason: str | None = None
+        # Paths (symlinks, other mounts) under which observed writes can't be
+        # tracked; reads at or below them are not reused once any is set.
+        self.untracked: frozenset[str] = frozenset()
 
     def _version(self, component: str) -> str:
         if component in self.versions:
@@ -75,9 +78,46 @@ class StateTracker:
         }
         self.versions.update(updates)
 
+    def observe_writes(self, writes: ObservedWrites, cwd: str | None = None) -> None:
+        """Record a call whose writes were measured instead of analyzed.
+
+        Each changed component's version becomes a fingerprint of its new
+        state as measured, so rollouts that reach equal states share
+        versions. `cwd` is the new cwd if the call moved it.
+        docs/state-tracking.md, "Observed writes".
+        """
+        if self.fuzzy_disabled:
+            return
+        updates = {
+            component: _fingerprint(
+                "fuzzytv.observed.v1", component=component, state=state
+            )
+            for component, state in writes.states.items()
+        }
+        if cwd is not None:
+            updates[CWD] = _fingerprint("fuzzytv.observed.v1", component=CWD, state=cwd)
+        self.versions.update(updates)
+        self.untracked |= writes.untracked
+
+    def _untracked_read(self, components: frozenset[str]) -> bool:
+        for component in components:
+            kind, _, path = component.partition(":")
+            if kind != "fs" or not path.startswith(("file:", "dir:")):
+                continue
+            path = path.partition(":")[2]
+            while True:
+                if path in self.untracked:
+                    return True
+                if path == "/":
+                    break
+                path = path.rsplit("/", 1)[0] or "/"
+        return False
+
     def fuzzy_key(self, analysis: CallAnalysis) -> str | None:
         """Return a key containing only this call's relevant state."""
         if self.fuzzy_disabled or not analysis.fuzzy_eligible:
+            return None
+        if self.untracked and self._untracked_read(analysis.reads):
             return None
         return _fingerprint(
             "fuzzytv.key.v1",

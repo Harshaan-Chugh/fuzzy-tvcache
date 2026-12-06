@@ -10,7 +10,7 @@ from tvclient.sandbox import Sandbox
 from tvclient.tool_call import ToolCall
 
 from fuzzytv.cache.index import FuzzyIndex
-from fuzzytv.interfaces import FAILED_PREFIX, CacheSource, CacheStats
+from fuzzytv.interfaces import FAILED_PREFIX, CacheSource, CacheStats, ObservedWrites
 
 SECONDARY_ERRORS = (OSError, EOFError, TimeoutError, TVCacheServerError, ValueError)
 
@@ -63,8 +63,15 @@ def observed_sandbox_class(
     base: type[Sandbox],
     on_failure: Callable[[str], None],
     on_result: Callable[[ToolCall, str], None] | None = None,
+    observe: Callable[[ToolCall], bool] | None = None,
+    on_observed: Callable[[ObservedWrites | str], None] | None = None,
 ) -> type[Sandbox]:
-    """Monitor physical execution, including calls replayed by upstream."""
+    """Monitor physical execution, including calls replayed by upstream.
+
+    For a call `observe` selects, the inner sandbox's `execute_observed`
+    measures what the call changed and `on_observed` receives the result (or
+    why there is none).
+    """
 
     class ObservedSandbox(Sandbox):
         def __init__(self, task_name: str, env_id: str | None = None) -> None:
@@ -85,7 +92,19 @@ def observed_sandbox_class(
 
         async def execute(self, tool_call: ToolCall) -> str:
             try:
-                value = await self.inner.execute(tool_call)
+                if observe is not None and observe(tool_call):
+                    measure = getattr(self.inner, "execute_observed", None)
+                    if measure is None:
+                        value, observed = (
+                            await self.inner.execute(tool_call),
+                            "sandbox cannot observe writes",
+                        )
+                    else:
+                        value, observed = await measure(tool_call)
+                    if on_observed is not None:
+                        on_observed(observed)
+                else:
+                    value = await self.inner.execute(tool_call)
             except BaseException:
                 on_failure("sandbox execution raised or was cancelled")
                 raise

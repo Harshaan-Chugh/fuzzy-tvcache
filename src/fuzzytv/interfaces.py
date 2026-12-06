@@ -143,6 +143,23 @@ def decode_result(value: str) -> CommandResult | None:
     return CommandResult(output, exit_code, cwd)
 
 
+@dataclass(frozen=True)
+class ObservedWrites:
+    """What one executed command actually changed, as a sandbox measured it.
+
+    Produced by a sandbox's `execute_observed` for a command the canonicalizer
+    could not analyze (docs/state-tracking.md, "Observed writes"). `states`
+    maps every state component the command changed (`fs:file:` and `fs:dir:`
+    keys of physical paths) to a description of its new state: equal
+    descriptions mean equal state. `untracked` lists paths whose subtree the
+    measurement can't vouch for: every symlink (a read through one names a
+    different path than the one that changed) and every other mount point.
+    """
+
+    states: dict[str, str]
+    untracked: frozenset[str] = frozenset()
+
+
 CacheSource = Literal["exact", "fuzzy", "execute"]
 
 

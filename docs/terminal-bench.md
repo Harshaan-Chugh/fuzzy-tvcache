@@ -155,6 +155,11 @@ python -m fuzzytv.eval run $OUT/tbench-qwen7b.json --latency-scale 0 --read-only
     --out $OUT --name tbench-replay --plot
 ```
 
+`relevant_state:real-observed` is `relevant_state:real` with writes of unanalyzed commands measured
+in the container instead of ending fuzzy reuse (`state-tracking.md`, "Observed writes"). It costs two
+filesystem listings per such command. Check the probe first with
+`pytest -q tests/integration/test_docker_sandbox.py`.
+
 Snapshot images are removed after each task. Real commands are not always deterministic
 (timestamps, download progress), so the summary's `mismatched_executions` (a reference run
 disagreeing with an uncached execution) is the noise floor for the false-hit count.

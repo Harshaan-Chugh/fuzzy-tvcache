@@ -109,12 +109,17 @@ class TimedCanonicalizer:
             self.calls += 1
 
 
+# The real canonicalizer, with writes of unanalyzed terminal commands measured
+# by the sandbox (RelevantStateExecutor(observe_writes=True)).
+OBSERVED = "real-observed"
+
+
 def make_canonicalizer(name: str, workload: Workload) -> Canonicalizer:
     if name == "oracle":
         return OracleCanonicalizer(workload)
     if name == "loose":
         return LooseCanonicalizer(OracleCanonicalizer(workload))
-    if name == "real":
+    if name in ("real", OBSERVED):
         return RealCanonicalizer()
     if name == "real-loose":
         return LooseCanonicalizer(RealCanonicalizer())

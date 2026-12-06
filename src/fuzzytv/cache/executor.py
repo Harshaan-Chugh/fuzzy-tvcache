@@ -27,6 +27,7 @@ from fuzzytv.interfaces import (
     CallAnalysis,
     CallContext,
     Canonicalizer,
+    ObservedWrites,
     decode_result,
     encode_result,
     unknown,
@@ -79,6 +80,11 @@ class RelevantStateExecutor(TvcacheToolExecutor):
     when failures can echo the call's spelling (SQLite errors name aliases as
     typed): such a value is correct only for the exact text that produced it,
     which the exact tree still reuses.
+
+    observe_writes=True (terminal mode only) asks the sandbox to measure what
+    each executed command the canonicalizer can't analyze changed, instead of
+    turning fuzzy reuse off after it. The sandbox class must provide
+    `execute_observed`; docs/state-tracking.md, "Observed writes".
     """
 
     def __init__(
@@ -94,6 +100,7 @@ class RelevantStateExecutor(TvcacheToolExecutor):
         command_results: bool = False,
         initial_cwd: str | None = None,
         reusable_result: Callable[[str], bool] | None = None,
+        observe_writes: bool = False,
         host: str = "127.0.0.1",
         port: int = 7878,
         **executor_options: Any,
@@ -105,6 +112,14 @@ class RelevantStateExecutor(TvcacheToolExecutor):
         if context_provider is None and not command_results:
             raise ValueError("context_provider is required without command_results")
         self.context_provider = context_provider
+        if observe_writes and not command_results:
+            raise ValueError("observe_writes needs command_results")
+        self.observe_writes = observe_writes
+        self._observe_call: ToolCall | None = None
+        self._observation: ObservedWrites | str | None = None
+        # Set once a measured write is in this rollout's lineage. From then on
+        # the live sandbox must be the one that was measured.
+        self._measured = False
         self.command_results = command_results
         self.call_local_results = call_local_results or command_results
         self.cwd = initial_cwd  # logical cwd; meaningful only with command_results
@@ -118,7 +133,9 @@ class RelevantStateExecutor(TvcacheToolExecutor):
         self._in_lookup = False
         super().__init__(
             observed_sandbox_class(
-                tool_call_env_class, self._disable, self._check_replayed_result
+                tool_call_env_class, self._disable, self._check_replayed_result,
+                observe=lambda call: call is self._observe_call,
+                on_observed=self._record_observation,
             ),
             tool_call_class, task_id, host=host, port=port, **executor_options,
         )
@@ -132,6 +149,18 @@ class RelevantStateExecutor(TvcacheToolExecutor):
 
     def _disable(self, reason: str) -> None:
         self.tracker.observe(unknown(reason))
+
+    def _record_observation(self, observed: ObservedWrites | str) -> None:
+        self._observation = observed
+
+    def _replace_rollout_environment(
+        self, environment: Sandbox, sandbox_history: list[str]
+    ) -> None:
+        if self._measured and environment is not self.rollout_sandbox:
+            # A fork or fresh replay re-ran (or another rollout ran) the
+            # measured commands; its files may differ from what was measured.
+            self._disable("sandbox replaced after a measured write")
+        super()._replace_rollout_environment(environment, sandbox_history)
 
     def _context(self) -> CallContext:
         context = self.context_provider() if self.context_provider else CallContext()
@@ -256,6 +285,15 @@ class RelevantStateExecutor(TvcacheToolExecutor):
                 key = None  # a hit could not report where it leaves the shell
             self._lookup.key = key
             self._lookup.source = "execute"
+            self._observation = None
+            self._observe_call = (
+                current
+                if self.observe_writes
+                and analysis.writes_unknown
+                and not self.tracker.fuzzy_disabled
+                else None
+            )
+            cwd_before = self.cwd
             try:
                 value = await super().lookup_or_execute(tool_commands)
             except BaseException:
@@ -282,7 +320,21 @@ class RelevantStateExecutor(TvcacheToolExecutor):
                 cwd_known = self.cwd is not None
                 value, stored, observe = self._settle_command(value, source, analysis)
             # Logical observation happens once; replay only reports failures.
-            if observe:
+            if observe and self._observe_call is not None:
+                observed = self._observation
+                if source == "execute" and isinstance(observed, ObservedWrites):
+                    moved = self.cwd if self.cwd != cwd_before else None
+                    self.tracker.observe_writes(observed, moved)
+                    self._measured = True
+                else:
+                    why = (
+                        "not executed here (an exact hit)" if source != "execute"
+                        else observed or "not measured"
+                    )
+                    self.tracker.observe(replace(
+                        analysis, reason=f"{analysis.reason}; writes not measured: {why}"
+                    ))
+            elif observe:
                 self.tracker.observe(analysis)
             self._history = signatures
             if self.command_results:
@@ -311,6 +363,9 @@ class RelevantStateExecutor(TvcacheToolExecutor):
                 and stored is not None
                 and not self.tracker.fuzzy_disabled
                 and source != "fuzzy"
+                # After a measured write an exact hit's value may come from a
+                # rollout whose measured files differed.
+                and not (self._measured and source == "exact")
             ):
                 try:
                     await self.index.put(key, stored, self.ttl)
@@ -319,6 +374,7 @@ class RelevantStateExecutor(TvcacheToolExecutor):
             return value
         finally:
             self._lookup.key = None
+            self._observe_call = None
             self._in_lookup = False
 
     async def close(self) -> None:
