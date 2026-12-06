@@ -189,7 +189,7 @@
     <section>
       <h2>Real agent rollouts</h2>
       <table>
-        <thead><tr><th>workload (replayed, all checked)</th><th>calls</th><th>exact</th><th>ours</th><th>wrong</th></tr></thead>
+        <thead><tr><th>workload</th><th>calls</th><th>exact</th><th>ours</th><th>wrong</th></tr></thead>
         <tbody>
           <tr><td>SkyRL-SQL [3], 7B</td><td>32,112</td><td>41.4%</td><td><b>46.4%</b></td><td>0 / 3,143</td></tr>
           <tr><td>terminal-bench, 7B bash</td><td>313</td><td>6.4%</td><td>6.4%</td><td>0</td></tr>
@@ -202,10 +202,9 @@
       <div class="key">
         <span><i style="background:var(--exact)"></i>exact</span>
         <span><i style="background:var(--ours)"></i>ours</span>
-        <span><i style="background:var(--loose)"></i>unsafe bound (offline)</span>
         <span><i style="background:var(--ceiling)"></i>same command, any state</span>
       </div>
-      <svg id="limits" width="100%" viewBox="0 0 638 120" role="img" aria-label="Terminal reuse ceiling"></svg>
+      <svg id="limits" width="100%" viewBox="0 0 638 100" role="img" aria-label="Terminal reuse ceiling"></svg>
       <figcaption><b>Figure 4.</b> Qwen3-4B on terminal-bench. Most repeats are installs, scripts
       and game moves; 250 of 320 rollouts run one, turning fuzzy reuse off.</figcaption>
     </figure>
@@ -317,8 +316,8 @@ groups(document.getElementById("false"), {
 });
 
 groups(document.getElementById("limits"), {
-  data: [{ label: "Qwen3-4B", sub: "8,142 calls", values: [4.4, 4.7, 7.1, 76.2] }],
-  series: ["exact", "ours", "loose", "ceiling"], x0: 130, x1: 560, max: 80, step: 20,
+  data: [{ label: "Qwen3-4B", sub: "8,142 calls", values: [4.4, 4.7, 76.2] }],
+  series: ["exact", "ours", "ceiling"], x0: 130, x1: 560, max: 80, step: 20,
   barH: 19, gap: 2, groupGap: 12, top: 6, fmt: v => v + "%",
   valueLabel: (g, i) => g.values[i].toFixed(1) + "%",
 });
