@@ -234,9 +234,8 @@ Findings:
    rejects it and fuzzy lookup stops in 19 of 48 rollouts. Quoting the JSON raises
    `relevant_state:real` from 26.4% to 27.1% (hints off). (b) `ls` keeps the operand as typed
    unless it is known to be a directory (`ls ./x` prints `./x` for a file), splitting 2 of 9
-   oracle canonical forms. `a && b` is not a cause: the oracle also treats chains as unknown.
-   Since `&&` support the fs canonicalizer exceeds the oracle (see "fs canonicalizer with `mkdir`
-   and `&&`" below).
+   oracle canonical forms. `a && b` is not a cause: at the midpoint both treated chains as unknown.
+   Both handle chains now (see "fs canonicalizer with `mkdir` and `&&`" below).
 3. **The `-loose` variant of the real canonicalizers is as unsafe as the oracle's.** It drops
    read dependencies and gets 18–24% false hits, so read-dependency tracking, not
    canonicalization, is what makes fuzzy reuse correct.
@@ -281,22 +280,23 @@ generator's JSON `echo` text, which real bash would otherwise brace-expand.
 
 | trace | hints | exact | `relevant_state:oracle` | **`relevant_state:real`** | false / validated (real) | executions: exact → real |
 |---|---|---|---|---|---|---|
-| fs-small | off | 2.2% | 28.7% | **34.2%** | 0 / 246 | 770 → 760 |
-| fs-small | on | 11.0% | 31.2% | **36.6%** | 0 / 222 | 699 → 503 |
-| fs-small-quoted | off | 2.2% | 28.7% | **35.7%** | 0 / 258 | 770 → 760 |
-| fs-small-quoted | on | 11.0% | 31.2% | **38.2%** | 0 / 234 | 699 → 491 |
-| fs-large | off | 4.5% | 37.9% | **39.3%** | 0 / 1670 | 4792 → 4648 |
-| fs-large | on | 17.1% | 41.4% | **42.8%** | 0 / 1596 | 4099 → 2858 |
-| fs-large-quoted | off | 4.5% | 37.9% | **41.9%** | 0 / 1797 | 4792 → 4622 |
-| fs-large-quoted | on | 17.1% | 41.4% | **45.3%** | 0 / 1720 | 4099 → 2736 |
+| fs-small | off | 2.2% | 37.7% | **34.2%** | 0 / 246 | 770 → 760 |
+| fs-small | on | 11.0% | 40.1% | **36.6%** | 0 / 222 | 699 → 503 |
+| fs-small-quoted | off | 2.2% | 37.7% | **35.7%** | 0 / 258 | 770 → 760 |
+| fs-small-quoted | on | 11.0% | 40.1% | **38.2%** | 0 / 234 | 699 → 491 |
+| fs-large | off | 4.5% | 43.8% | **39.3%** | 0 / 1670 | 4792 → 4648 |
+| fs-large | on | 17.1% | 47.2% | **42.8%** | 0 / 1596 | 4099 → 2858 |
+| fs-large-quoted | off | 4.5% | 43.8% | **41.9%** | 0 / 1797 | 4792 → 4622 |
+| fs-large-quoted | on | 17.1% | 47.2% | **45.3%** | 0 / 1720 | 4099 → 2736 |
 
 0 false hits in every cell; the largest single cell (0 / 1797) bounds the false-hit rate below
-0.21% (95% Wilson). The real canonicalizer now gets more fuzzy hits than the oracle because the
-oracle predates `&&` support: it treats `cd src && ls` as unknown and stops fuzzy lookup for the
-rest of the rollout, while the canonicalizer analyzes it as a write to `fs:cwd`. Both still mark
-the same 447 `fs-small` calls eligible; the difference is how many rollouts keep fuzzy lookup.
-The oracle is therefore no longer an upper bound for fs. Unquoted JSON still stops fuzzy lookup
-in 27 of 48 `fs-small` rollouts (up from 19, because the earlier `&&` no longer stops it first).
+0.21% (95% Wilson). The `relevant_state:oracle` column is from a rerun on 2026-12-06 (memory
+backend, same traces; the `relevant_state:real` counts reproduced exactly). The oracle used to
+label `cd dir && ls` unknown, which put it below the real canonicalizer once that analyzed chains
+(37.9% vs. 39.3% on `fs-large`); it now labels the chain as reading `fs:dir:<dir>` and writing
+`fs:cwd`, as `interfaces.md` specifies, and is an upper bound again. The real canonicalizer reaches
+90–96% of it. The remaining gap is unquoted JSON, which real bash brace-expands and the
+canonicalizer rejects (27 of 48 `fs-small` rollouts), and `ls` operands kept as typed.
 
 Open evaluation work:
 - collect SkyRL-SQL rollouts on Perlmutter GPUs, and terminal-bench rollouts on a Docker host;

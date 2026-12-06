@@ -175,7 +175,7 @@
         <span><i style="background:var(--oracle)"></i>oracle</span>
       </div>
       <svg id="hits" width="100%" viewBox="0 0 638 276" role="img" aria-label="Hit rates"></svg>
-      <figcaption><b>Figure 2.</b> Share of calls served from cache on generated traces. Ours now beats the midpoint oracle on shell.</figcaption>
+      <figcaption><b>Figure 2.</b> Cache hits on generated traces. The oracle knows each call's true reads and writes; ours reaches 90–99% of it.</figcaption>
     </figure>
 
     <figure style="margin-top:14px">
@@ -291,8 +291,8 @@ groups(document.getElementById("hits"), {
   data: [
     { label: "SQL", sub: "hints off", values: [5.9, 44.8, 45.2] },
     { label: "SQL", sub: "hints on", values: [20.1, 47.4, 47.8] },
-    { label: "Shell", sub: "hints off", values: [4.5, 39.3, 37.9] },
-    { label: "Shell", sub: "hints on", values: [17.1, 42.8, 41.4] },
+    { label: "Shell", sub: "hints off", values: [4.5, 39.3, 43.8] },
+    { label: "Shell", sub: "hints on", values: [17.1, 42.8, 47.2] },
   ],
   series: ["exact", "ours", "oracle"], x0: 100, x1: 560, max: 50, step: 10,
   barH: 17, gap: 1, groupGap: 15, top: 6, fmt: v => v + "%",

@@ -46,8 +46,8 @@ the final code, 2026-12-05), hit rate:
 |---|---|---|---|---|---|---|
 | SQL | off | 5.9% | 44.8% | 45.2% | 0 / 205 | 45 / 260 |
 | SQL | on | 20.1% | 47.4% | 47.8% | 0 / 172 | 46 / 239 |
-| shell (fs-large) | off | 4.5% | 39.3% | 37.9% | 0 / 1,670 | — |
-| shell (fs-large) | on | 17.1% | 42.8% | 41.4% | 0 / 1,596 | — |
+| shell (fs-large) | off | 4.5% | 39.3% | 43.8% | 0 / 1,670 | — |
+| shell (fs-large) | on | 17.1% | 42.8% | 47.2% | 0 / 1,596 | — |
 
 Wrong hits without read tracking on shell are from fs-small (87 / 386 and 87 / 364).
 

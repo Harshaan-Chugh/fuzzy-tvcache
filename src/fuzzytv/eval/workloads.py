@@ -525,7 +525,13 @@ def fs_compound(sim: _Sim, path: str) -> Intent:
     rel = _spellings(sim, path, is_dir=True)[0]
     return Intent(
         "compound", [f"cd {rel} && ls", f"cd {path} && ls"],
-        unknown("compound command"),
+        # interfaces.md: a chain reads and writes what its parts do. It moves
+        # the shell, so it always executes; nothing after it becomes unknown.
+        CallAnalysis(
+            f"cd {path} && ls {path}",
+            reads=frozenset({fs_dir(path)}),
+            writes=frozenset({CWD}),
+        ),
         lambda s: setattr(s, "cwd", path),
     )
 
