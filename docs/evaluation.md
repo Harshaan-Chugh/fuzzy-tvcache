@@ -211,8 +211,9 @@ python -m fuzzytv.eval run eval/workloads/sql-small.json eval/workloads/fs-small
 
 On the final code (commit `6a35103`, memory backend, 2026-12-05) `sql-small` gives
 `relevant_state:real` 44.8% (0 / 205) with hints off and 47.4% (0 / 172) with hints on; without read
-tracking 45 / 260 and 46 / 239 are wrong. The gain over this table comes from the `sql:schema`
-catalog key; the SQL-results fix does not change these numbers.
+tracking 45 / 260 and 46 / 239 are wrong. The gain over this table comes from SQL canonicalizer
+changes since the midpoint; the SQL-results fix does not change these numbers (checked with and
+without it).
 
 Exact-hit and executed-call mismatches are 0 in every cell. The same run against the real
 TVCache server on a Perlmutter CPU node (`slurm/eval.sbatch`, job 60891246, which also passed
