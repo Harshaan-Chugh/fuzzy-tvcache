@@ -19,7 +19,6 @@
     --ours: #eb6834;
     --oracle: #1baf7a;
     --loose: #8c8c8c;
-    --ceiling: #c9c9c9;
     --code: #f2f2f0;
   }
   * { box-sizing: border-box; }
@@ -197,18 +196,10 @@
           <tr><td>terminal-bench, Qwen3-4B</td><td>8,142</td><td>4.4%</td><td><b>5.7%</b></td><td>0 / 102</td></tr>
         </tbody>
       </table>
+      <p class="note">On Qwen3-4B, measuring what unanalyzable commands write raised ours from 4.7% to
+      5.7%. 76% of terminal commands repeat an earlier one, but they're mostly installs, scripts
+      and game moves whose output no cache can safely reuse.</p>
     </section>
-
-    <figure>
-      <div class="key">
-        <span><i style="background:var(--exact)"></i>exact</span>
-        <span><i style="background:var(--ours)"></i>ours</span>
-        <span><i style="background:var(--ceiling)"></i>same command, any state</span>
-      </div>
-      <svg id="limits" width="100%" viewBox="0 0 638 100" role="img" aria-label="Terminal reuse ceiling"></svg>
-      <figcaption><b>Figure 4.</b> Qwen3-4B on terminal-bench. Measuring unanalyzed writes lifts
-      ours from 4.7% to 5.7%. Most repeats are installs, scripts and game moves no cache can reuse.</figcaption>
-    </figure>
 
     <section>
       <h2>Takeaways</h2>
@@ -233,7 +224,7 @@
 </footer>
 
 <script>
-const C = { exact: "var(--exact)", ours: "var(--ours)", oracle: "var(--oracle)", loose: "var(--loose)", ceiling: "var(--ceiling)" };
+const C = { exact: "var(--exact)", ours: "var(--ours)", oracle: "var(--oracle)", loose: "var(--loose)" };
 const NS = "http://www.w3.org/2000/svg";
 function el(svg, tag, attrs, text) {
   const e = document.createElementNS(NS, tag);
@@ -314,13 +305,6 @@ groups(document.getElementById("false"), {
   series: ["ours", "loose"], x0: 100, x1: 450, max: 30, step: 10,
   barH: 17, gap: 1, groupGap: 15, top: 6, fmt: v => v + "%",
   valueLabel: (g, i) => i ? `${g.values[i].toFixed(1)}% (${g.counts[i][0]}/${g.counts[i][1]})` : `0/${g.counts[i][1]}`,
-});
-
-groups(document.getElementById("limits"), {
-  data: [{ label: "Qwen3-4B", sub: "8,142 calls", values: [4.4, 5.7, 76.2] }],
-  series: ["exact", "ours", "ceiling"], x0: 130, x1: 560, max: 80, step: 20,
-  barH: 19, gap: 2, groupGap: 12, top: 6, fmt: v => v + "%",
-  valueLabel: (g, i) => g.values[i].toFixed(1) + "%",
 });
 </script>
 </body>
