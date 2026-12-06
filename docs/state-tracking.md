@@ -378,4 +378,5 @@ which rule 2 excludes.
 
 Tests: `tests/unit/test_observed_writes.py` covers manifests, refusals, tracker versions, and the eval
 mode end to end with a fake terminal that measures its own state. Every value is validated against
-an uncached run. `tests/integration/test_docker_sandbox.py` runs the probe in a real container.
+an uncached run. `tests/integration/test_docker_sandbox.py` runs the probe in a real container
+(passed on the Linux Docker host, 2026-12-06).

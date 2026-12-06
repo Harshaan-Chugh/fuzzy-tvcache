@@ -437,7 +437,8 @@ call validated against an uncached reference run; 1.3–1.5 h per mode, four mod
 
 `real-observed` (2026-12-06, same host and trace) measures what each unanalyzed command changed
 instead of ending fuzzy reuse (`state-tracking.md`, "Observed writes"). It is the only mode above
-`real-loose`'s hit rate, with no wrong hits; its mismatched-execution count was not in the log.
+`real-loose`'s hit rate, with no wrong hits; its mismatched-execution count was not in the log. The Docker
+sandbox integration tests, including the probe's, passed on the same host first.
 
 `real-loose`'s wrong hits are stale reads of files an unanalyzed command rewrote (e.g.
 `cat results.txt` after `python3 airline_analysis.py`, `cat grid_transform.py`, `cat /app/data/*.DAT`).
