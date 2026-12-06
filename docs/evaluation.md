@@ -211,7 +211,10 @@ python -m fuzzytv.eval run eval/workloads/sql-small.json eval/workloads/fs-small
 
 On the final code (commit `6a35103`, memory backend, 2026-12-05) `sql-small` gives
 `relevant_state:real` 44.8% (0 / 205) with hints off and 47.4% (0 / 172) with hints on; without read
-tracking 45 / 260 and 46 / 239 are wrong. The gain over this table comes from SQL canonicalizer
+tracking 45 / 260 and 46 / 239 are wrong. Rerun 2026-12-06 with the corrected oracle (listing
+tables reads `sql:schema:main`, not every table's rows), `relevant_state:oracle` gives 46.9%
+(0 / 216) and 49.5% (0 / 190); the real counts reproduced exactly. An audit of every call in the
+fs and SQL traces finds none that the real canonicalizers analyze more precisely than the oracle. The gain over this table comes from SQL canonicalizer
 changes since the midpoint; the SQL-results fix does not change these numbers (checked with and
 without it).
 

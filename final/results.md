@@ -44,12 +44,15 @@ the final code, 2026-12-05), hit rate:
 
 | workload | hints | exact (TVCache) | ours | oracle | wrong fuzzy hits: ours | without read tracking |
 |---|---|---|---|---|---|---|
-| SQL | off | 5.9% | 44.8% | 45.2% | 0 / 205 | 45 / 260 |
-| SQL | on | 20.1% | 47.4% | 47.8% | 0 / 172 | 46 / 239 |
+| SQL | off | 5.9% | 44.8% | 46.9% | 0 / 205 | 45 / 260 |
+| SQL | on | 20.1% | 47.4% | 49.5% | 0 / 172 | 46 / 239 |
 | shell (fs-large) | off | 4.5% | 39.3% | 43.8% | 0 / 1,670 | — |
 | shell (fs-large) | on | 17.1% | 42.8% | 47.2% | 0 / 1,596 | — |
 
-Wrong hits without read tracking on shell are from fs-small (87 / 386 and 87 / 364).
+Wrong hits without read tracking on shell are from fs-small (87 / 386 and 87 / 364). The oracle
+labels each generated call with its true reads and writes; on 2026-12-06 we fixed two labels that
+were coarser than our canonicalizers (`cd dir && ls`, and listing tables, which reads only the
+schema) and reran it. Every call is now analyzed at least as precisely by the oracle as by ours.
 
 Real agent rollouts:
 

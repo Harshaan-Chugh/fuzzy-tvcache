@@ -31,6 +31,7 @@ from fuzzytv.interfaces import (
     CallContext,
     fs_dir,
     fs_file,
+    sql_schema,
     sql_table,
     unknown,
 )
@@ -220,7 +221,8 @@ def sql_list_tables() -> Intent:
             "SELECT name FROM sqlite_master WHERE type='table' ORDER BY name",
             "select name from sqlite_master where type = 'table' order by name",
         ],
-        reads={_t(t) for t in SQL_TABLES},
+        # Table names are schema only: row changes leave them alone.
+        reads={sql_schema(DB)},
     )
 
 

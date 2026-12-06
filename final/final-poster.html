@@ -175,7 +175,7 @@
         <span><i style="background:var(--oracle)"></i>oracle</span>
       </div>
       <svg id="hits" width="100%" viewBox="0 0 638 276" role="img" aria-label="Hit rates"></svg>
-      <figcaption><b>Figure 2.</b> Cache hits on generated traces. The oracle knows each call's true reads and writes; ours reaches 90–99% of it.</figcaption>
+      <figcaption><b>Figure 2.</b> Cache hits on generated traces. The oracle knows each call's true reads and writes; ours reaches 90–96% of it.</figcaption>
     </figure>
 
     <figure style="margin-top:14px">
@@ -289,8 +289,8 @@ function groups(svg, { data, series, x0, x1, max, step, barH, gap, groupGap, top
 
 groups(document.getElementById("hits"), {
   data: [
-    { label: "SQL", sub: "hints off", values: [5.9, 44.8, 45.2] },
-    { label: "SQL", sub: "hints on", values: [20.1, 47.4, 47.8] },
+    { label: "SQL", sub: "hints off", values: [5.9, 44.8, 46.9] },
+    { label: "SQL", sub: "hints on", values: [20.1, 47.4, 49.5] },
     { label: "Shell", sub: "hints off", values: [4.5, 39.3, 43.8] },
     { label: "Shell", sub: "hints on", values: [17.1, 42.8, 47.2] },
   ],
