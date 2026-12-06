@@ -209,6 +209,11 @@ python -m fuzzytv.eval run eval/workloads/sql-small.json eval/workloads/fs-small
 | fs | on | **relevant_state:real** | **28.8%** | 160 | **0 / 160** (0–2.3%) | 0.73 | 54 |
 | fs | on | relevant_state:real-loose | 54.3% | 364 | 87 / 364 (20–29%) | 0.48 | 45 |
 
+On the final code (commit `6a35103`, memory backend, 2026-12-05) `sql-small` gives
+`relevant_state:real` 44.8% (0 / 205) with hints off and 47.4% (0 / 172) with hints on; without read
+tracking 45 / 260 and 46 / 239 are wrong. The gain over this table comes from the `sql:schema`
+catalog key; the SQL-results fix does not change these numbers.
+
 Exact-hit and executed-call mismatches are 0 in every cell. The same run against the real
 TVCache server on a Perlmutter CPU node (`slurm/eval.sbatch`, job 60891246, which also passed
 the memory/server parity test including the `:real` modes) reproduced every hit, fuzzy-hit and
@@ -332,6 +337,31 @@ Exact TVCache's 33.2% matches the paper's 33% on this workload. Fuzzy matching a
 because no call mutates state, so only spelling differences can add hits (see the notes below).
 The pilot's rewards were mis-scored (the prompt's example `<solution>` was counted); fixed
 before the full run.
+
+**Full run** (collection: GPU job 60910831, 2026-11-06, one A100 node, all 653 questions × 5
+samples × 3 passes, 24 minutes; replay: CPU job 62716893, 2026-12-05, 28 minutes): 9,795 rollouts,
+32,112 SQL calls, 3.3 calls per rollout, mean reward 0.28; 7,887 rollouts ended with a solution,
+1,907 at the turn limit. Every rollout validated:
+
+| mode | hit rate | exact hits | fuzzy hits | false / validated fuzzy | executions |
+|---|---|---|---|---|---|
+| none | 0% | 0 | 0 | — | 32,112 |
+| exact (original TVCache) | 41.4% | 13,298 | 0 | — | 18,814 |
+| canonical:real | 46.9% | 15,066 | 0 | — | 17,046 |
+| **relevant_state:real** | **46.4%** | 11,749 | 3,143 | **0 / 3,143** | 17,220 |
+| relevant_state:real-loose | 46.5% | 11,724 | 3,197 | 0 / 3,197 | 17,191 |
+
+Exact reuse is higher than the paper's 33% because three passes over the same questions repeat
+more queries. No call writes, so read tracking only matters for correctness of errors and the
+gain over exact (+5.0 points, 4,700 fewer executions) is respelled queries.
+
+The first replay of this trace (job 62711562, 46.8%) had 49 / 3,388 false fuzzy hits, none with
+different rows: 39 errors whose message names an alias as typed (`no such column: T1.x` returned
+for a query spelling it `pf.x`), 8 syntax errors from a keyword alias (`is`) that SQLGlot renamed,
+and 2 valid results served to queries SQLite rejects (`LIMIT 5 ORDER BY ...`). Since commit
+`6a35103`, only successful results are reused under a fuzzy key and statements SQLite cannot parse
+are unknown (`docs/state-tracking.md`, "SQL results"). `canonical:real` has no success check, so
+its exact-tree hits can still return another spelling's error text.
 
 Notes from SkyRL's code that matter for caching:
 - **Observation row order varies between processes.** Observations print a `frozenset` of rows,

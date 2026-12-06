@@ -13,28 +13,35 @@ terminal-bench in which each command returns its own output, exit code and worki
 mode. Etienne extended the shell canonicalizer to `mkdir` and `&&` chains. We added replay
 checks: when TVCache rebuilds a container, each replayed result is compared with what the rollout
 saw, and any drift (other than `ls -l` timestamps, which no reusable command reads) turns fuzzy
-reuse off for that rollout. We collected two sets of real rollouts: a bash agent
-(Qwen2.5-Coder-7B, 55 rollouts) and the TVCache paper's setup, Terminus-2 with Qwen3-4B, 8 samples
-on 40 easy tasks (320 rollouts, 8,142 commands).
+reuse off for that rollout. We collected three sets of real rollouts: SkyRL-SQL on Perlmutter GPUs
+(Qwen2.5-Coder-7B, 15 samples on all 653 questions: 9,795 rollouts, 32,112 queries), a terminal
+bash agent (Qwen2.5-Coder-7B, 55 rollouts) and the TVCache paper's terminal setup, Terminus-2 with
+Qwen3-4B, 8 samples on 40 easy tasks (320 rollouts, 8,142 commands). The SkyRL-SQL replay found 49
+wrong fuzzy hits, all SQL errors: SQLite error messages name aliases as typed, and SQLGlot accepts
+some SQL that SQLite rejects. We now reuse a result across spellings only if it succeeded and
+SQLite parses the query, which removed all 49.
 
-The results have two parts. On workloads that interleave reads with unrelated writes, our cache
-reaches 39–45% hit rates against TVCache's 4.5–20% (up to 8.7×) with 0 wrong hits in every run,
-while the same lookup without read tracking returns 18–24% wrong results. On real terminal-bench
-agents the gain is small: TVCache's exact reuse is 4.4% and ours 4.7%, still with 0 wrong hits,
-while without read tracking 10 of 63 fuzzy hits (16%) are wrong. 76% of commands repeat an
-earlier one, but they are mostly installs, scripts and game moves whose output depends on state no
-parser can see, and 250 of 320 rollouts run such a command early, so fuzzy reuse turns off. Even an
-unsafe cache that ignored them would add only 2.7 points. So read tracking is what makes fuzzy reuse
-correct, and its benefit depends on how much of an agent's work is analyzable reads.
+The results have three parts. On workloads that interleave reads with unrelated writes, our cache
+reaches 39–47% hit rates against TVCache's 4.5–20% (up to 8.7×) with 0 wrong hits in every run,
+while the same lookup without read tracking returns 17–24% wrong results. On the real SkyRL-SQL
+agent, whose queries never write, respelled queries raise reuse from 41.4% to 46.4% of 32,112
+calls, with 0 wrong of 3,143 fuzzy hits. On real terminal-bench agents the gain is small:
+TVCache's exact reuse is 4.4% and ours 4.7%, still with 0 wrong hits, while without read tracking
+10 of 63 fuzzy hits (16%) are wrong. 76% of commands repeat an earlier one, but they are mostly
+installs, scripts and game moves whose output depends on state no parser can see, and 250 of 320
+rollouts run such a command early, so fuzzy reuse turns off. Even an unsafe cache that ignored
+them would add only 2.7 points. So read tracking is what makes fuzzy reuse correct, and its benefit
+depends on how much of an agent's work is analyzable reads.
 
 ## Results
 
-Generated traces (memory backend; confirmed on the real TVCache server), hit rate:
+Generated traces (memory backend; shell also confirmed on the real TVCache server; SQL rerun on
+the final code, 2026-12-05), hit rate:
 
 | workload | hints | exact (TVCache) | ours | oracle | wrong fuzzy hits: ours | without read tracking |
 |---|---|---|---|---|---|---|
-| SQL | off | 5.9% | 40.8% | 45.2% | 0 / 184 | 45 / 256 |
-| SQL | on | 20.1% | 44.8% | 47.8% | 0 / 151 | 46 / 231 |
+| SQL | off | 5.9% | 44.8% | 45.2% | 0 / 205 | 45 / 260 |
+| SQL | on | 20.1% | 47.4% | 47.8% | 0 / 172 | 46 / 239 |
 | shell (fs-large) | off | 4.5% | 39.3% | 37.9% | 0 / 1,670 | — |
 | shell (fs-large) | on | 17.1% | 42.8% | 41.4% | 0 / 1,596 | — |
 
@@ -44,7 +51,7 @@ Real agent rollouts:
 
 | workload | calls | exact | ours | wrong | source |
 |---|---|---|---|---|---|
-| SkyRL-SQL, Qwen2.5-Coder-7B, 20 questions × 5 (pilot) | 334 | 33.2% | 34.4% | 0 | container-free replay |
+| SkyRL-SQL, Qwen2.5-Coder-7B, 653 questions × 15 | 32,112 | 41.4% | 46.4% | 0 / 3,143 fuzzy | container-free replay (Perlmutter) |
 | terminal-bench, Qwen2.5-Coder-7B bash agent | 313 | 6.4% | 6.4% | 0 / 1,565 validated | Docker replay (Linux host) |
 | terminal-bench, Qwen3-4B Terminus-2 | 8,142 | 4.4% | 4.7% | 0 / 23 fuzzy | Docker replay (Linux host) |
 
@@ -73,4 +80,17 @@ and state rules without containers; it predicted 362 exact and 22 fuzzy hits. Qw
 | unsafe bound (unknown writes ignored) | 7.1% |
 | same command in the same directory, any state | 76.2% |
 
-Pending: the full SkyRL-SQL replay (Perlmutter job 60910831); replace the pilot row when it lands.
+SkyRL-SQL full replay (2026-12-05, Perlmutter CPU job 62716893; trace from GPU job 60910831),
+every call validated against direct execution:
+
+| mode | hit rate | exact hits | fuzzy hits | wrong fuzzy hits | physical executions |
+|---|---|---|---|---|---|
+| exact (TVCache) | 41.4% | 13,298 | 0 | — | 18,814 |
+| canonical:real | 46.9% | 15,066 | 0 | — | 17,046 |
+| **ours** (relevant_state:real) | **46.4%** | 11,749 | 3,143 | **0 / 3,143** | 17,220 |
+| ours without read tracking | 46.5% | 11,724 | 3,197 | 0 / 3,197 | 17,191 |
+
+SkyRL-SQL queries never write, so read tracking changes little here; the gain is respelled
+queries. Before the fix (job 62711562) ours reached 46.8% with 49 / 3,388 wrong, all errors
+reused across spellings. `canonical:real` keys TVCache's exact tree on canonical text with no
+success check, so it can still return an error that names another spelling's alias.
