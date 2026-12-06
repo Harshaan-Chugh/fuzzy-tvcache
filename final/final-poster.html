@@ -147,8 +147,7 @@
         <li><b>Exact lookup first</b>; on a miss, key a read by its canonical text and the versions of
         the state it reads.</li>
       </ol>
-      <p>Writes always execute. Anything we can't analyze falls back to plain TVCache, and fuzzy
-      lookup stays off for the rest of that rollout.</p>
+      <p>Writes always execute. Anything we can't analyze falls back to plain TVCache.</p>
     </section>
 
     <section>
@@ -158,6 +157,8 @@
         own output, exit code and working directory instead of the whole tmux pane.</li>
         <li><b>Replay checks.</b> When TVCache rebuilds a container, every replayed result is compared
         with what the rollout saw; any drift turns fuzzy reuse off.</li>
+        <li><b>Measured writes.</b> A command we can't analyze no longer ends fuzzy reuse: we
+        version what it changed in the container's files.</li>
         <li><b>Real agent rollouts</b> on terminal-bench [4]: a bash agent (Qwen2.5-Coder-7B) and the
         paper's setup, Terminus-2 with Qwen3-4B, 8 samples on 40 easy tasks (8,142 commands).</li>
       </ul>
@@ -193,7 +194,7 @@
         <tbody>
           <tr><td>SkyRL-SQL [3], 7B</td><td>32,112</td><td>41.4%</td><td><b>46.4%</b></td><td>0 / 3,143</td></tr>
           <tr><td>terminal-bench, 7B bash</td><td>313</td><td>6.4%</td><td>6.4%</td><td>0</td></tr>
-          <tr><td>terminal-bench, Qwen3-4B</td><td>8,142</td><td>4.4%</td><td>4.7%</td><td>0 / 23</td></tr>
+          <tr><td>terminal-bench, Qwen3-4B</td><td>8,142</td><td>4.4%</td><td><b>5.7%</b></td><td>0 / 102</td></tr>
         </tbody>
       </table>
     </section>
@@ -205,8 +206,8 @@
         <span><i style="background:var(--ceiling)"></i>same command, any state</span>
       </div>
       <svg id="limits" width="100%" viewBox="0 0 638 100" role="img" aria-label="Terminal reuse ceiling"></svg>
-      <figcaption><b>Figure 4.</b> Qwen3-4B on terminal-bench. Most repeats are installs, scripts
-      and game moves; 250 of 320 rollouts run one, turning fuzzy reuse off.</figcaption>
+      <figcaption><b>Figure 4.</b> Qwen3-4B on terminal-bench. Measuring unanalyzed writes lifts
+      ours from 4.7% to 5.7%. Most repeats are installs, scripts and game moves no cache can reuse.</figcaption>
     </figure>
 
     <section>
@@ -215,7 +216,7 @@
         <li><b>Read tracking makes reuse correct:</b> 0 wrong vs. 16–24%.</li>
         <li><b>Reads between unrelated writes:</b> up to 8.7× TVCache's hits.</li>
         <li><b>Real SQL agent:</b> 41.4% → 46.4% of 32k calls, 0 wrong.</li>
-        <li><b>Terminal agents mostly write:</b> small safe gains.</li>
+        <li><b>Terminal agents mostly write:</b> 4.4% → 5.7%, 0 wrong.</li>
       </ul>
     </section>
   </div>
@@ -298,7 +299,7 @@ groups(document.getElementById("hits"), {
   valueLabel: (g, i) => g.values[i].toFixed(1) + "%",
 });
 
-const fh = [[0, 205, 45, 260], [0, 172, 46, 239], [0, 186, 87, 386], [0, 160, 87, 364], [0, 23, 10, 63]];
+const fh = [[0, 205, 45, 260], [0, 172, 46, 239], [0, 186, 87, 386], [0, 160, 87, 364], [0, 102, 10, 63]];
 function wilson(k, n) {
   const z = 1.96, p = k / n, d = 1 + z * z / n, c = p + z * z / (2 * n);
   const m = z * Math.sqrt(p * (1 - p) / n + z * z / (4 * n * n));
@@ -316,7 +317,7 @@ groups(document.getElementById("false"), {
 });
 
 groups(document.getElementById("limits"), {
-  data: [{ label: "Qwen3-4B", sub: "8,142 calls", values: [4.4, 4.7, 76.2] }],
+  data: [{ label: "Qwen3-4B", sub: "8,142 calls", values: [4.4, 5.7, 76.2] }],
   series: ["exact", "ours", "ceiling"], x0: 130, x1: 560, max: 80, step: 20,
   barH: 19, gap: 2, groupGap: 12, top: 6, fmt: v => v + "%",
   valueLabel: (g, i) => g.values[i].toFixed(1) + "%",

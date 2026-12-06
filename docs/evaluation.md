@@ -433,6 +433,11 @@ call validated against an uncached reference run; 1.3–1.5 h per mode, four mod
 | canonical:real | 4.6% | 373 | 0 | — | 106 | 8080 |
 | **relevant_state:real** | **4.7%** | 359 | 23 | **0 / 23** (0–14%) | 103 | 8079 |
 | relevant_state:real-loose | 5.2% | 357 | 63 | 10 / 63 (9–27%) | 103 | 8070 |
+| **relevant_state:real-observed** | **5.7%** | 359 | 102 | **0 / 102** (0–3.6%) | — | 8064 |
+
+`real-observed` (2026-12-06, same host and trace) measures what each unanalyzed command changed
+instead of ending fuzzy reuse (`state-tracking.md`, "Observed writes"). It is the only mode above
+`real-loose`'s hit rate, with no wrong hits; its mismatched-execution count was not in the log.
 
 `real-loose`'s wrong hits are stale reads of files an unanalyzed command rewrote (e.g.
 `cat results.txt` after `python3 airline_analysis.py`, `cat grid_transform.py`, `cat /app/data/*.DAT`).
@@ -448,6 +453,7 @@ predicted 362 exact and 22 fuzzy hits:
 |---|---|
 | exact (TVCache) | 4.4% (362) |
 | relevant_state:real | 4.7% (+22 fuzzy) |
+| relevant_state:real-observed (replay, not simulated) | 5.7% (+102 fuzzy) |
 | unsafe bound: unknown writes ignored | 7.1% (+216) |
 | same command and cwd seen before in the task, any state | 76.2% |
 
